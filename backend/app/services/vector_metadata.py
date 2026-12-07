@@ -47,6 +47,11 @@ def restrict(query_filter):
         values = filters.get(name)
         if values is not None:
             conditions.append(models.FieldCondition(key=key, match=models.MatchAny(any=values)))
+    for key, name in (("source", "sources"), ("doc_type", "doc_types")):
+        values = filters.get(name)
+        # Existing RetrievalFilters defaults [] to an unused optional selector.
+        if values:
+            conditions.append(models.FieldCondition(key=key, match=models.MatchAny(any=values)))
     if active and active.allowedPartitionIds is not None:
         conditions.append(models.FieldCondition(key="partition_id", match=models.MatchAny(any=active.allowedPartitionIds)))
     return models.Filter(must=([query_filter] if query_filter is not None else []) + conditions) if conditions else query_filter

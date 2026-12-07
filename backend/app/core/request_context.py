@@ -16,12 +16,23 @@ class BEIdentity(BaseModel):
     roles: list[StrictStr] = Field(default_factory=list, max_length=100)
 
 
+class ContextFilters(BaseModel):
+    """Only supported retrieval selectors are persisted; never arbitrary request data."""
+    model_config = ConfigDict(frozen=True)
+    partition_ids: tuple[StrictInt, ...] | None = None
+    access_level_ids: tuple[StrictInt, ...] | None = None
+    security_level_ids: tuple[StrictInt, ...] | None = None
+    sources: tuple[StrictStr, ...] | None = None
+    doc_types: tuple[StrictStr, ...] | None = None
+
+
 class RequestContext(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     user_id: Annotated[StrictInt, Field(gt=0)]
     tenant_id: Annotated[StrictInt, Field(ge=0)]
     roles: tuple[str, ...] = ()
     doc_ids: tuple[DocumentId, ...] = ()
+    filters: ContextFilters = Field(default_factory=ContextFilters)
     task_id: Annotated[StrictInt, Field(gt=0)] | None = None
     request_id: str = ""
 
@@ -70,16 +81,27 @@ def build_context(headers, payload, path, request_id):
     ids = nested if nested is not None else top or ()
     if path in {"/api/chat/qa", "/api/chat/qa/stream", "/api/chat/search", "/api/documents/search"} and not ids:
         raise IntegrationError("INVALID_REQUEST", "Tra cứu kho cần danh sách doc_ids được BE cấp quyền, không rỗng", 422)
+    try:
+        selectors = ContextFilters.model_validate(filters)
+    except ValidationError as exc:
+        raise IntegrationError("INVALID_REQUEST", "Bộ lọc metadata sai định dạng", 422) from exc
     return RequestContext(user_id=user, tenant_id=tenant, roles=tuple(identity.roles),
-                          doc_ids=ids, task_id=task, request_id=request_id)
+                          doc_ids=ids, filters=selectors, task_id=task, request_id=request_id)
 
 
 @contextmanager
 def activate_context(context, filters=None):
     """Also usable by workers: no credential is serialized in this context."""
+    if context is not None and filters is not None:
+        incoming = ContextFilters.model_validate(filters)
+        merged = context.filters.model_dump(exclude_none=True)
+        for key, values in incoming.model_dump(exclude_none=True).items():
+            merged[key] = tuple(v for v in merged[key] if v in values) if key in merged else values
+        context = context.model_copy(update={"filters": ContextFilters.model_validate(merged)})
     context_token = runtime.be_request.set(context)
     trace_token = runtime.request_id.set(context.request_id if context else runtime.request_id.get())
-    values = dict(filters or {})
+    values = (context.filters.model_dump(mode="json", exclude_none=True)
+              if context is not None else dict(filters or {}))
     if context is not None:
         values["doc_ids"] = list(context.doc_ids)
     filter_token = runtime.metadata_filters.set(values if context is not None or filters else None)

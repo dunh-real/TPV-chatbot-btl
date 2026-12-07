@@ -309,3 +309,92 @@ async def test_be_context_does_not_use_legacy_tenant_fallback(contract_app):
     response = await post(contract_app)
     assert response.status_code == 200
     assert response.json()['tenant'] == 2 and response.json()['user'] == '11'
+
+
+@pytest.mark.parametrize('media_type', ['application/problem+json', 'Application/JSON; charset=utf-8',
+                                       'application/vnd.tpv+json'])
+@pytest.mark.parametrize('invalid,expected', [({'tenant_id': 999}, 403), ({'user_id': 777}, 403),
+    ({'doc_ids': ['invalid-id']}, 422), ({'doc_ids': ['sql:17'], 'filters': {'doc_ids': ['sql:25']}}, 422)])
+async def test_all_json_media_types_validate_body(contract_app, media_type, invalid, expected):
+    response = await post(contract_app, headers={**HEADERS, 'Content-Type': media_type},
+        content=json.dumps({'request': 'Báo cáo', **invalid}).encode())
+    assert response.status_code == expected, response.text
+
+
+async def test_json_suffix_preserves_scope_and_metadata(contract_app):
+    response = await post(contract_app, headers={**HEADERS, 'Content-Type': 'application/vnd.tpv+json'},
+        content=json.dumps({'request': 'Báo cáo', 'roles': ['Reader'],
+            'filters': {'doc_ids': ['sql:17'], 'partition_ids': [7], 'security_level_ids': []}}).encode())
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['parsed']['doc_ids'] == ['sql:17']
+    assert data['context']['roles'] == ['Reader']
+    assert data['filters'] == {'doc_ids': ['sql:17'], 'partition_ids': [7], 'security_level_ids': []}
+
+
+async def test_task_nested_whitelist_reaches_real_worker(contract_app, monkeypatch, tmp_path):
+    from app.schemas.tasks import TaskCreate
+    from app.services import task_queue
+    from app.db import ai_session
+    from app.db.erp_auth import AccountAccess
+    monkeypatch.setattr(task_queue.tasks, 'require_access', lambda *a: None)
+    monkeypatch.setattr(task_queue.tasks, 'require', lambda *a: None)
+    repo = SimpleNamespace(user_id=11, add=AsyncMock(return_value=45))
+    @contract_app.post('/api/tasks')
+    async def create(request: TaskCreate):
+        await task_queue.submit(repo, request.kind, request.parameters)
+        return {'task_id': 45}
+
+    response = await post(contract_app, '/api/tasks', body={'kind': 'Aggregate', 'parameters': {
+        'request': 'Báo cáo', 'roles': ['Reader'], 'filters': {'doc_ids': ['sql:17', 'sql:17'],
+        'partition_ids': [7], 'access_level_ids': [2], 'security_level_ids': [],
+        'doc_types': ['report'], 'sources': ['one.docx'], 'token': 'do-not-store'}}})
+    assert response.status_code == 200, response.text
+    payload = json.loads(repo.add.call_args.kwargs['InputJson'])
+    assert payload['doc_ids'] == ['sql:17']
+    assert 'do-not-store' not in json.dumps(payload)
+    snapshot = payload['_uc37']['request_context']
+    assert snapshot['filters']['partition_ids'] == [7]
+    assert snapshot['filters']['security_level_ids'] == []
+    access = AccountAccess(11, 2, 'test', 'Test', '', permissions=frozenset())
+    monkeypatch.setattr('app.services.access.resolve_access', AsyncMock(return_value=access))
+    @asynccontextmanager
+    async def repository():
+        yield repo
+    monkeypatch.setattr(ai_session, 'repository', repository)
+    monkeypatch.setattr(runtime.runtime_settings.get(), 'upload_dir', str(tmp_path))
+    observed = []
+    async def run(**kwargs):
+        observed.append(kwargs)
+        assert kwargs['doc_ids'] == ['sql:17']
+        assert runtime.be_request.get().roles == ('Reader',)
+        assert runtime.metadata_filters.get() == {'doc_ids': ['sql:17'], 'partition_ids': [7],
+            'access_level_ids': [2], 'security_level_ids': [], 'doc_types': ['report'], 'sources': ['one.docx']}
+        from app.services.vector_metadata import restrict
+        filters = restrict(None)
+        by_key = {c.key: c.match.any for c in filters.must if hasattr(c.match, 'any')}
+        assert by_key['partition_id'] == [7] and by_key['security_level_id'] == []
+        assert by_key['source'] == ['one.docx'] and by_key['doc_type'] == ['report']
+    monkeypatch.setattr(task_queue, 'runner', lambda _: run)
+    await task_queue.execute({'Id': 45, 'UserId': 11, 'TenantId': 2, 'TaskType': 'Aggregate',
+        'AgentCode': 'run_aggregate_workflow', 'InputJson': json.dumps(payload)})
+    assert len(observed) == 1
+    assert runtime.be_request.get() is None and runtime.metadata_filters.get() is None
+
+
+@pytest.mark.parametrize('filters', [{'partition_ids': '7'}, {'security_level_ids': [True]},
+    {'access_level_ids': ['2']}, {'sources': [99]}])
+async def test_invalid_metadata_selectors_rejected(contract_app, filters):
+    response = await post(contract_app, body={'request': 'Báo cáo', 'filters': filters})
+    assert response.status_code == 422, response.text
+
+
+def test_restored_context_keeps_empty_selectors_and_cannot_be_widened():
+    context = RequestContext(user_id=11, tenant_id=2, doc_ids=('sql:17',))
+    with activate_context(context, {'partition_ids': [7], 'security_level_ids': []}):
+        saved = runtime.be_request.get().model_dump_json()
+    restored = RequestContext.model_validate_json(saved)
+    with activate_context(restored, {'partition_ids': [7, 8], 'security_level_ids': [1]}):
+        assert runtime.metadata_filters.get()['partition_ids'] == [7]
+        assert runtime.metadata_filters.get()['security_level_ids'] == []
+    assert runtime.be_request.get() is None

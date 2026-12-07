@@ -1,34 +1,171 @@
-# Kế hoạch tích hợp kho tri thức BE và tổng hợp báo cáo nhiều nguồn
+# Kế hoạch tích hợp kho BE và tổng hợp báo cáo nhiều nguồn
 
-Cập nhật: 07/12/2026 (Asia/Ho_Chi_Minh), bổ sung contract API và trao đổi BE mới nhất về dùng chung kho RAG/báo cáo.
+Cập nhật: 07/12/2026 — Asia/Ho_Chi_Minh.
 
-Tài liệu này tổng hợp các trao đổi với BE và kết quả đọc code local. Đây là kế hoạch triển khai, không phải mô tả tính năng đã hoàn thành. Tên endpoint/file mới bên dưới là đề xuất cho tới khi hai bên chốt contract.
+Đây là kế hoạch công việc hiện hành, tổ chức theo module. Mỗi yêu cầu chỉ được mô tả tại module phụ trách; khi BE thay đổi yêu cầu, sửa ngay mục tương ứng. Không bổ sung các chương theo lịch sử hội thoại. `[x]` là đã làm ở local, chưa đồng nghĩa đã deploy hoặc BE nghiệm thu. `[ ]` là còn phải làm.
 
-## 1. Phạm vi và nguồn đối chiếu
+## 1. Tổng quan và thứ tự thực hiện
 
-- Code local: `TPV-chatbot-btl`, commit `5d3a964` tại thời điểm rà soát.
-- Tài liệu CSDL: `/Users/binhphuccompany/Documents/TPV/chatbot/Mo_ta_CSDL_AI_Dms.md`, cập nhật 07/12/2026, mô tả PostgreSQL 17.
-- Các trao đổi BE về whitelist tài liệu, MinIO, sự kiện upsert/delete, truy vấn DB chỉ đọc, tác vụ nền và DOCX.
-- [Danh sách API BE đang gọi](Danh_sach_API_BE_goi_AI.md): nguồn đối chiếu endpoint và hành vi caller hiện tại. Trao đổi mới nhất được ưu tiên khi khác phần mô tả API cũ trong danh sách này.
-- Đã đối chiếu bản server `/home/abc/kien_workspace/TPV-chatbot-btl`: cây Git giống local dù commit khác. Bản `/home/abc/yuu_workspace/chatbot/TPV-chatbot-btl` khác và thiếu một số module. Phải xác định đúng thư mục/dịch vụ chạy trước khi triển khai.
-- Đã thử từ server bằng account read-only BE cung cấp: TCP và đăng nhập PostgreSQL thành công, transaction READ ONLY và SELECT không lấy bản ghi trên `AI_KnowledgeDocuments` thành công. Server trả phiên bản PostgreSQL 19.0 (tài liệu DB ghi 17); cần xác nhận phiên bản đích. Môi trường `.venv` kien chưa có driver PostgreSQL. Kết nối thử không có TLS vì server không nhận SSL negotiation. Chưa chạy thử contract tích hợp mới hoặc xác minh đầy đủ quyền DB. Không ghi credentials vào tài liệu này.
+| Module | Phạm vi | Trạng thái | Điều kiện để hoàn tất |
+|---|---|---|---|
+| A | Contract HTTP, danh tính, ngữ cảnh quyền | Đã triển khai local (`869104f`), bổ sung sửa lỗi chưa commit | BE kiểm tra contract và nghiệm thu trên môi trường tích hợp |
+| B | Ingest, cập nhật, xoá tài liệu và chuyển đổi ID | Chưa triển khai thiết kế mới | Chốt schema sự kiện, job và có MinIO dev/test truy cập được |
+| C | Truy hồi kho BE theo whitelist, tách kho pháp luật | Có hàng rào chuyển tiếp từ A; chưa hoàn tất | B chuẩn hoá ID/metadata/collection; rà soát mọi đường đọc |
+| D | Text-to-SQL PostgreSQL chỉ đọc | Đã thử kết nối; chưa chuyển code | Chốt policy bảng/cột, tenant, PII và thay các phụ thuộc MSSQL |
+| E | Tổng hợp báo cáo từ file, kho và DB | A đã nối đầu vào; pipeline nhiều nguồn chưa có | B/C/D cung cấp công cụ và bằng chứng dùng được |
+| F | Tác vụ nền, tiến độ, nguồn và giao DOCX | Có nền cũ và snapshot từ A | Chốt trách nhiệm ghi trạng thái, API tiến độ và vòng đời file |
 
-## 2. Các quyết định đã chốt và thứ tự ưu tiên
+Thứ tự: xác nhận contract A → xây nền job cần cho B → B và C → D → E → hoàn thiện F → nghiệm thu và triển khai. Có thể làm D độc lập với B/C; E chỉ được bật nguồn nào đã sẵn sàng và được phép.
 
-### 2.1. Lưu trữ
+### Kiến trúc đích
 
-- BE dùng chung bảng `AI_KnowledgeDocuments`; không tạo bảng/schema riêng cho mỗi kho.
-- Phân biệt kho bằng `PartitionId`, tenant bằng `TenantId`. Kho cá nhân có `OwnerUserId`, kho nhóm có `UserGroupId` trên cấu trúc kho liên quan.
-- File dùng chung bucket MinIO `btl-ai`, object key có đường dẫn kho, ví dụ `knowledge/2/25/Ten-<guid>.docx`. Không suy diễn vị trí các thành phần ID nếu BE chưa xác nhận.
-- BE quản lý bản ghi và vòng đời tài liệu. MinIO là nơi chứa file, không phải nguồn quyết định quyền nghiệp vụ.
-- AI đọc file gốc từ MinIO để ingest theo sự kiện BE. Không quét toàn bucket vì còn có mẫu báo cáo, slide, backup.
-- Người dùng tải file qua API BE có kiểm quyền; thông tin xác thực MinIO chỉ dành cho dịch vụ được cấp quyền.
+```text
+BE lưu tài liệu và file MinIO
+  → gửi upsert/delete
+  → AI đồng bộ collection kho BE
 
-### 2.2. Điều kiện tài liệu được lập chỉ mục
+BE gửi yêu cầu + whitelist + file đính kèm nếu có
+  → A: xác thực và giữ ngữ cảnh
+  → E: lập kế hoạch nguồn
+       → C: tìm kho BE trong whitelist
+       → D: truy vấn PostgreSQL có policy
+       → đọc file đính kèm
+       → kho pháp luật riêng nếu được phép
+  → hợp nhất bằng chứng → kiểm tra → dựng câu trả lời và DOCX
+  → F: cập nhật tiến độ, trả nguồn và đường tải cho BE
+```
 
-Quy tắc mới nhất: **chỉ tài liệu có `LifecycleStatus = 'Effective'` được ingest vào kho BE**. Quy tắc này thay thế điều kiện cũ `LifecycleStatus <> 'Draft'`.
+### Phân công trách nhiệm
 
-Khi bootstrap/đối soát từ DB, kết hợp các điều kiện đã trao đổi:
+| BE | AI |
+|---|---|
+| Tính quyền đọc và gửi danh sách tài liệu được phép tại lúc hỏi | Chỉ truy hồi trong danh sách đó, không tự cấp quyền từ role |
+| Chọn kho/thư mục và tạo bucket/object_key khi lưu tài liệu | Đọc đúng tham chiếu để ingest; không tự chọn đường lưu file gốc |
+| Quản lý bản ghi, hiệu lực, phê duyệt, phiên bản và file gốc | Quản lý chunk, embedding, chỉ mục và dữ liệu dẫn xuất |
+| Gửi sự kiện khi được tra cứu hoặc bị gỡ | Xử lý sự kiện lặp an toàn, báo kết quả xử lý |
+| Ghi trạng thái/kết quả vào DB BE theo contract | Dùng account PostgreSQL chỉ đọc; thay các đường ghi SQL cũ |
+| Tải DOCX từ AI, kiểm quyền và phục vụ lại cho người dùng | Cấp đường download đúng contract, có kiểm quyền |
+
+RAG và tổng hợp dùng **cùng collection kho tài liệu BE**. Kho pháp luật có collection riêng. Không tạo collection theo user/tenant/partition, không tạo thêm kho lâu dài chỉ dành cho báo cáo. File đính kèm tạm và conversation memory có thể dùng collection riêng theo vòng đời của chúng.
+
+## 2. Module A — Contract HTTP và ngữ cảnh quyền
+
+### Yêu cầu và hành vi đã triển khai
+
+- [x] API nghiệp vụ `/api/*` xác thực `X-Access-Token`, yêu cầu `X-User-Id` là số nguyên dương và `X-Tenant-Id` là số nguyên không âm. Không dùng tenant `.env` thay cho header bị thiếu.
+- [x] `/api/admin/*` dùng `X-Api-Key` riêng. Health ngoài `/api/` giữ hành vi hiện có.
+- [x] Nhận `X-Erp-Task-Id` nếu có và kiểm tra là số nguyên dương.
+- [x] Nhận body `user_id`, `tenant_id`, `roles`; user/tenant phải khớp header. `roles` là mảng thông tin ngữ cảnh, không cấp quyền.
+- [x] Nhận `filters.doc_ids` ở RAG và `doc_ids` cấp cao nhất ở tổng hợp/agent; chuẩn hoá ID `sql:{Id}`, bỏ trùng. Nếu gửi cả hai danh sách khác nhau thì từ chối.
+- [x] QA, QA stream, chat search và document search yêu cầu whitelist không rỗng. Agent/tổng hợp thiếu whitelist có phạm vi kho BE đóng; không tự mở toàn kho.
+- [x] Giữ ngữ cảnh bất biến, cách ly request đồng thời/SSE và reset khi kết thúc. Model/tool chỉ được thu hẹp phạm vi.
+- [x] Nhận diện JSON theo media type, gồm application/json và application/*+json, không bỏ qua kiểm tra danh tính/whitelist khi FastAPI nhận JSON có hậu tố.
+- [x] Chuẩn hoá parameters.filters.doc_ids của /api/tasks vào parameters.doc_ids trước schema validation, tránh snapshot có whitelist nhưng workflow nhận danh sách rỗng.
+- [x] Snapshot giữ các bộ lọc partition_ids/access_level_ids/security_level_ids, sources/doc_types đã kiểm tra kiểu. Worker phục hồi chúng và áp dụng vào filter; bộ lọc số rỗng vẫn đóng phạm vi, không bị mất khi serialize/restore. Nguồn/loại rỗng giữ semantics tuỳ chọn hiện có. Không lưu trường tuỳ ý hoặc secret trong snapshot.
+- [x] Aggregate nhận và chuyển tiếp `doc_ids`, `file_id`, `history`; state giữ user/tenant/roles đã xác thực.
+- [x] Hàng đợi hiện có lưu snapshot không chứa token, phục hồi ở worker và kiểm tra khớp chủ task. Retry giữ snapshot cũ; task cũ thiếu snapshot không tự được mở kho.
+- [x] Khai báo header nghiệp vụ trong OpenAPI của các router liên quan.
+
+| Tình huống | Phản hồi hiện tại |
+|---|---|
+| Thiếu/sai token | 401 `UNAUTHORIZED` |
+| Token nghiệp vụ chưa cấu hình | 503 `CONFIG_INVALID` |
+| Thiếu/sai định dạng user, tenant, task ID, whitelist | 422 `INVALID_REQUEST` |
+| Body user khác header | 403 `PARTITION_DENIED` |
+| Body tenant hoặc tenant account xác minh khác header | 403 `TENANT_MISMATCH` |
+
+Lỗi giữ envelope và requestId của hệ thống. Các lựa chọn mã lỗi và việc tenant header bắt buộc cần được BE nghiệm thu vì danh sách API cũ coi tenant header là dự phòng.
+
+### Giới hạn hiện tại và việc còn lại
+
+- [ ] BE thử contract mới, cập nhật caller chưa gửi đủ header và thống nhất mã lỗi.
+- [ ] Nghiệm thu ngữ cảnh khi chạy với BE và worker thật, không chỉ mock.
+- [ ] Hoàn tất thay SQL ACL/mapping cũ ở B/C và các đường ghi DB ở D/F.
+
+A đã thêm AND tenant + whitelist tại lớp restrict dùng chung để giữ phạm vi trong giai đoạn chuyển tiếp. Tuy nhiên mapping `AiServerDocId` và SQL ACL cũ vẫn tồn tại, có thể thu hẹp thêm kết quả. A chưa hoàn tất tách collection, ingest JSON hoặc chọn nguồn báo cáo.
+
+### File liên quan
+
+Tất cả đường dẫn ở các module tính từ `backend/app/`, trừ khi ghi rõ khác.
+
+| Nhóm | File |
+|---|---|
+| Biên HTTP và ngữ cảnh | `api/integration.py`, `api/identity.py`, `core/request_context.py` (mới), `core/runtime.py`, `core/context.py`, `main.py` |
+| Schema và truyền đầu vào | `schemas/chat.py`, `schemas/agent.py`, `schemas/documents.py`, `schemas/reports.py`, `api/reports.py`, `agents/graph.py`, `agents/state.py` |
+| Phạm vi chuyển tiếp và worker | `services/ai_documents.py`, `services/ai_outputs.py`, `services/task_queue.py` |
+| Test mới | `backend/tests/test_integration_contract.py` |
+
+### Kiểm thử và nghiệm thu
+
+Đã chạy lại **228 test passed** trên 11 file: integration contract, admin integration, identity, BE contract, UC37, toolloop, upload kho, Presenton proxy, OCR, mindmap và giao việc. Có cảnh báo thư viện; không có test failed. Đây là kiểm thử local bằng mock/SQLite/Qdrant local, chưa phải nghiệm thu với BE/PostgreSQL/MinIO thật.
+
+Các tình huống chính: token sai; user/tenant mâu thuẫn; ID lỗi; whitelist thiếu/rỗng; role Admin không mở phạm vi; request đồng thời; SSE; truyền file/history vào aggregate; lưu và phục hồi snapshot worker, JSON +json, whitelist lồng trong task và giữ bộ lọc metadata xuyên suốt HTTP → submit → worker → filter Qdrant.
+
+Chạy nhóm test cốt lõi tại thư mục `backend`, với môi trường đã cài dependencies dev:
+
+```bash
+AI_DATABASE_URL='' ERP_DATABASE_URL='' QDRANT_URL='http://127.0.0.1:1' QDRANT_API_KEY='' \
+python -m pytest tests/test_integration_contract.py tests/test_admin_integration.py \
+  tests/test_identity.py tests/test_be_contract.py tests/test_uc37.py tests/test_toolloop.py -q
+```
+
+Môi trường đã dùng: `/tmp/tpv-module-a-venv`. Không thay `.env` hoặc deploy server khi thực hiện A.
+
+## 3. Module B — Ingest, đồng bộ MinIO/Qdrant và ID tài liệu
+
+### Yêu cầu đã thống nhất
+
+- Tất cả kho BE dùng bảng `AI_KnowledgeDocuments`, phân biệt bằng TenantId/PartitionId; không tạo bảng/schema/bucket riêng cho mỗi kho.
+- BE chọn đường lưu file; AI nhận bucket/object_key. Bucket trao đổi ban đầu là `btl-ai`, prefix `knowledge/`; phải xác nhận cấu hình môi trường dev/test.
+- Chỉ ingest tài liệu `LifecycleStatus = 'Effective'`, chưa xoá và đủ điều kiện phê duyệt. Không ingest mọi file có trong bucket vì còn mẫu, slide và backup.
+- BE gửi upsert khi tài liệu được tra cứu, và khi đổi metadata/độ mật/thư mục/kho. BE gửi delete khi Deleted/Expired/Archived/Removed.
+- Mỗi phiên bản nghiệp vụ có `doc_id` mới; BE gỡ bản cũ bằng delete reason Expired. AI chỉ giữ version metadata để tham chiếu, không xử lý chuỗi phiên bản hoặc ReplacedByDocId.
+- Giữ endpoint `POST /api/documents/upload` và `DELETE /api/documents/{doc_id}`.
+
+### Contract triển khai đề xuất, còn cần BE xác nhận chi tiết
+
+| Thao tác | Phương án phía AI |
+|---|---|
+| Upsert | Giữ POST upload, nhận JSON bucket/object_key + metadata thay nội dung file |
+| Delete | Giữ DELETE document, đề xuất JSON body chứa reason, thời điểm và định danh sự kiện |
+| ACK | HTTP 202 sau khi lưu công việc đủ bền vững; trả job_id, doc_id, status=queued |
+| Theo dõi | Thêm `GET /api/documents/jobs/{job_id}`; trả queued/processing/indexed/deleted/failed, chunk_count khi indexed, error_code/message khi lỗi |
+| Chống trùng/đảo thứ tự | Đề xuất event_id + revision tăng trên cùng tài liệu; BE/AI phải chốt cách sinh và retry |
+| Quyền chức năng | Mục tiêu nạp/gỡ cùng quyền `Ai.ReportSummary.Create`, không chỉ Admin; BE kiểm quyền tài liệu trước khi gửi |
+
+BE ghi IndexStatus theo kết quả job, AI không ghi bằng account read-only. Job ingest không mặc định là cùng ID với `X-Erp-Task-Id` báo cáo. Kiểm tra client/proxy giữ được DELETE body; chốt tên thời điểm `time` hay `occurred_at` trước khi viết schema chính thức.
+
+Hiện code POST upload vẫn bắt buộc **file multipart và ingest đồng bộ**; JSON object_key/job API ở bảng trên chưa triển khai. Phải phối hợp chuyển caller hoặc giữ tương thích có kiểm soát.
+
+### Payload và metadata
+
+| Nhóm | Các trường BE cung cấp |
+|---|---|
+| Định danh/người thao tác | doc_id (`sql:{Id}`), tenant_id, user_id |
+| File | bucket, object_key, file_name, file_ext, file_size, sha256 |
+| Kho | partition_id, partition_type (Common/Group/Personal), owner_user_id, user_group_id, folder_id |
+| Văn bản | title, doc_code, issuing_agency, issued_date |
+| Phân loại | document_type, field, security_level, access_level |
+| Hiệu lực | effective_from, effective_to, keywords |
+| Phiên bản/audit | version_group_id, version_no, created_by, created_time |
+
+Delete đã được BE mô tả có doc_id, tenant_id, user_id, reason và time. Các trường sự kiện/kiểu dữ liệu/null/bắt buộc cần xác nhận ở mục 8.
+
+Mỗi chunk tối thiểu giữ `erp_doc_id`, `tenant_id`, `partition_id`, `folder_id`, `document_type`, `security_level`, `version_no`, `chunk_index`, checksum, trang/mục nếu parser có và thế hệ index nội bộ nếu cần. Metadata BE khác có thể giữ để hiển thị. Không lưu ACL user/role, token hoặc secret. OwnerUserId khác người thao tác và created_by; không dùng owner/group metadata để tự cấp quyền. Tách `file_ext` khỏi loại văn bản nghiệp vụ.
+
+### Việc phải làm
+
+1. [ ] Cấu hình collection kho BE dùng chung RAG/tổng hợp, đề xuất `QDRANT_KNOWLEDGE_COLLECTION=tpv_knowledge`; giữ kho pháp luật và memory riêng.
+2. [ ] Xác thực payload/header; kiểm bucket/prefix được phép, kích thước, định dạng và checksum file tải từ MinIO.
+3. [ ] Bổ sung handler JSON, job bền vững, khử trùng, retry và API trạng thái. Không ACK rồi mất job khi process restart.
+4. [ ] Upsert metadata-only cập nhật mọi chunk, không embed lại nếu checksum và cấu hình chunk/embedding không đổi.
+5. [ ] Khi nội dung đổi, tạo bộ chunk mới hoàn chỉnh trước khi công bố, rồi dọn bộ cũ. Thiết kế thế hệ index/manifest để không đọc bản ghi dở; Qdrant không tự cung cấp transaction cho cả chuỗi thao tác.
+6. [ ] Delete bằng `tenant_id + erp_doc_id`, xoá mọi chunk/thế hệ và cache liên quan; không phụ thuộc bản ghi SQL còn đọc được sau soft-delete.
+7. [ ] Delete lặp an toàn; chặn job ingest đang chạy hoặc upsert cũ làm sống lại tài liệu đã gỡ. Không xoá file gốc/bản ghi BE.
+8. [ ] Sự kiện hệ thống tự gỡ dùng danh tính dịch vụ được cấp quyền. Sở hữu kho hoặc tên role không tự cấp quyền chức năng.
+9. [ ] Bootstrap phân trang theo manifest đủ điều kiện, có checkpoint; đối soát cả tài liệu đã rời manifest hoặc tombstone để dọn sự kiện bị bỏ lỡ. Không quét toàn bucket.
+
+Manifest bootstrap dự kiến, cần kiểm enum/schema thật:
 
 ```sql
 SELECT <danh sách cột cần thiết>
@@ -39,214 +176,111 @@ WHERE "TenantId" = :tenant_id
   AND "ApprovalStatus" IN ('NotRequired', 'Approved');
 ```
 
-BE đã chốt mỗi phiên bản có một `doc_id` mới; bản cũ được gửi delete với reason `Expired`. AI không tự xử lý chuỗi version hoặc `ReplacedByDocId`. SQL trên là manifest bootstrap/đối soát, không dùng để suy diễn quan hệ thay thế.
+BE cần bảo đảm upsert sau upload/duyệt đúng lúc tài liệu đã Effective, hoặc cung cấp đủ trạng thái để AI kiểm. Không dùng lại điều kiện rộng `LifecycleStatus <> 'Draft'`.
 
-Cần xác nhận chính xác chữ hoa/thường enum trong DB và payload. Không tự dùng chuỗi lowercase `effective` nếu BE lưu `Effective`.
+### Chuyển ID và dữ liệu cũ
 
-BE gửi upsert khi tài liệu được tra cứu: kho cá nhân/nhóm sau upload, kho chung sau duyệt; gửi lại khi sửa metadata, độ mật, chuyển thư mục/kho. Phải chốt rằng các thời điểm này đã chuyển tài liệu sang `Effective`; không mặc định mọi file mới upload đều đủ điều kiện.
+Đích: BE gửi `sql:17` cùng tenant 2; chunk giữ `erp_doc_id=17`, `tenant_id=2`. Point ID riêng cho từng chunk có thể sinh từ tenant + ID tài liệu + thế hệ + chunk index. Không dùng cùng một point ID sql:17 cho mọi chunk.
 
-### 2.3. Phân quyền truy hồi
+- [ ] Rà soát resolve_ids/public_ids/scoped_id/document_ids và mọi caller phụ thuộc AiServerDocId trong ingest, search, metadata, citation, delete, cache.
+- [ ] Đọc mapping cũ để backfill metadata hoặc ingest lại vào collection mới. Chỉ bổ sung payload thì không cần embed lại nếu model/collection tương thích.
+- [ ] Thống kê mapping thiếu/trùng, không tự gán chéo tài liệu/tenant và không backfill kho BE vào kho luật.
+- [ ] Bảo đảm tài liệu không có AiServerDocId vẫn ingest/search/citation/delete bằng ID BE.
+- [ ] Ngừng ghi/phụ thuộc AiServerDocId; không bắt buộc BE xoá cột khỏi schema.
+- [ ] Phối hợp cutover/backup/rollback. Chỉ dùng account read-only cho toàn hệ thống sau khi xử lý thêm các đường ghi task/kết quả ở D/F.
 
-- Chat/RAG: BE gửi whitelist tại `filters.doc_ids`. Tổng hợp báo cáo: JSON BE gửi `doc_ids` ở cấp cao nhất. Chuẩn hoá cả hai về cùng một phạm vi nội bộ, không âm thầm bỏ qua trường nào.
-- Khi user chọn tài liệu cụ thể, BE chỉ gửi đúng danh sách đó. Với tệp đính kèm riêng, BE có thể không gửi doc_ids; lúc đó không được mở rộng ra toàn kho.
-- ID công khai hiện đã được BE mô tả là chuỗi `sql:{Id}`, với `Id` thuộc `AI_KnowledgeDocuments`.
-- AI chỉ tìm/đọc tài liệu kho BE thuộc whitelist; role chỉ dùng hiểu ngữ cảnh, không dùng cấp quyền.
-- Không lưu danh sách user/role/group được đọc vào chunk. Metadata chủ sở hữu/loại kho là thông tin mô tả, không phải ACL.
-- Đổi quyền không cần cập nhật vector. Đổi metadata tài liệu, độ mật hoặc chuyển kho cần đồng bộ payload theo upsert.
-- Danh sách API BE quy định whitelist RAG không được rỗng. Đề xuất trả lỗi validation nếu RAG yêu cầu kho nhưng thiếu/rỗng whitelist; ở tầng truy hồi, danh sách rỗng luôn đóng quyền và không gửi search toàn kho. Không được hiểu `[]` là toàn kho.
-- Whitelist thiếu phải được xử lý rõ: đề xuất từ chối khi request bật nguồn kho BE; nếu chỉ dùng file/DB thì không tự mở nguồn kho.
-- Giới hạn này phải áp dụng ở tầng truy hồi dùng chung, không chỉ prompt hoặc tham số tool do model chọn.
+### File liên quan
 
-### 2.4. Collection
+Sửa `api/documents.py`, `schemas/documents.py`, `rag/ingestion.py`, `rag/vectorstore.py`, `services/vector_metadata.py`, `services/ai_documents.py`, `services/object_storage.py`, `core/config.py`.
 
-- Một collection riêng cho toàn bộ kho tài liệu BE; đề xuất cấu hình `QDRANT_KNOWLEDGE_COLLECTION=tpv_knowledge`. **RAG và tổng hợp báo cáo dùng chung collection này**, cùng tài liệu/chunk/embedding/metadata. Không tạo collection kho lâu dài riêng cho báo cáo và không ingest hai lần theo tính năng.
-- Kho pháp luật chung dùng collection riêng. Không phân collection theo tenant, người dùng, nhóm hoặc partition.
-- File đính kèm tạm cho báo cáo dùng chỉ mục nguồn tạm riêng nếu cần, không tự nhập vào kho BE.
-- Conversation memory không dùng chung collection với nội dung tài liệu.
-- Không đổi tên cấu hình collection hiện tại rồi coi đã di chuyển dữ liệu; phải bootstrap/migrate và kiểm tra dữ liệu thực tế.
+Thêm đề xuất `services/knowledge_sync.py`, schema sự kiện/job và script bootstrap/đối soát trong `backend/scripts/`. Dùng router hiện tại; không thêm public endpoint sự kiện riêng. Tái sử dụng converter/OCR/chunker/embedding.
 
-## 3. Kiến trúc đích
+### Kiểm thử và nghiệm thu
 
-```text
-BE lưu tài liệu + file MinIO
-  -> upsert/delete có xác thực
-  -> hàng đợi đồng bộ của AI
-  -> tải file / cập nhật metadata / gỡ chunk
-  -> collection kho BE
+Test đề xuất: `test_knowledge_events.py`, `test_knowledge_sync.py` và cập nhật test mapping/MinIO hiện có.
 
-BE gửi chat + doc_ids + file_ids + tenant + task ID
-  -> kiểm tra contract và phạm vi truy cập
-  -> lập kế hoạch thu thập bằng chứng
-       - đọc file đính kèm
-       - search kho BE trong whitelist
-       - search kho pháp luật riêng nếu được bật/được phép
-       - truy vấn PostgreSQL nghiệp vụ có kiểm soát
-  -> hợp nhất bằng chứng và tính toán có nguồn
-  -> dựng câu trả lời + DOCX từ cùng nội dung
-  -> kiểm tra -> trả kết quả/tiến độ cho BE
-```
+- [ ] Effective đủ điều kiện được nạp; Draft/Expired/Archived/chưa duyệt và file mẫu/backup không lọt kho.
+- [ ] Upsert lặp không tăng chunk vô hạn; metadata-only không embed lại; lỗi tải/checksum/OCR không công bố index hỏng.
+- [ ] Bản mới doc_id B và delete Expired A chỉ gỡ A, không tự xử lý version_group_id.
+- [ ] Delete sau soft-delete DB, delete khi ingest, sự kiện đảo thứ tự và restart worker đều có kết quả đúng.
+- [ ] Gỡ không cần Admin nếu đủ quyền chức năng; thiếu quyền và xoá chéo tenant bị chặn.
+- [ ] RAG/tổng hợp cùng thấy thay đổi từ một lần upsert/delete; collection pháp luật không bị ảnh hưởng.
 
-## 4. Module A — Hợp đồng HTTP và ngữ cảnh request
+## 4. Module C — Truy hồi kho BE theo whitelist
 
-### Hiện trạng
+### Yêu cầu và hiện trạng
 
-- Đã có kiểm tra `X-Access-Token`, request ID và middleware giữ một số metadata filter.
-- Chat nhận `filters.doc_ids`; API agent dùng trường `doc_ids` khác vị trí.
-- `AggregateRequest` hiện chỉ có `request` và `inputs`, chưa có contract whitelist/file/hội thoại đồng nhất.
-- Một số luồng yêu cầu danh tính/quyền đọc từ ERP; chưa phù hợp hoàn toàn với mô hình BE quyết quyền tài liệu.
+Quyền tài liệu do BE tính theo kho, chủ sở hữu, nhóm, folder, độ mật, trạng thái và các quy tắc cấp/chặn. AI nhận whitelist tại thời điểm hỏi; roles chỉ là ngữ cảnh. Đổi quyền không cập nhật vector; đổi metadata hoặc chuyển kho thì BE gửi upsert.
+
+A đã giữ phạm vi request và thêm filter chuyển tiếp. Còn phải thay SQL ACL/AiServerDocId cũ, nhánh OR kho luật và rà soát các đường đọc. Không coi A đã hoàn tất kiểm quyền ở mọi API.
 
 ### Việc phải làm
 
-- [ ] Chuẩn hoá headers: `X-User-Id`, `X-Tenant-Id`, `X-Access-Token`; `X-Erp-Task-Id` cho tác vụ theo BE. Không đưa token vào log.
-- [ ] Xác thực service-to-service trước khi tin user/tenant/whitelist BE gửi; chặn truy cập giả lập trực tiếp từ client.
-- [ ] Phân biệt người thao tác (`user_id`) với người tạo (`created_by`) và chủ kho (`owner_user_id`).
-- [ ] Chuẩn hoá ID `sql:{Id}` ở API; parse sang `erp_doc_id` số nguyên khi xây filter, không buộc BE biết `AiServerDocId` nội bộ.
-- [ ] Giữ whitelist và tenant bất biến trong request; model chỉ được thu hẹp, không được mở rộng.
-- [ ] Tách whitelist quyền khỏi danh sách tài liệu người dùng chọn thêm. Phạm vi cuối là giao của hai danh sách nếu có lựa chọn.
-- [ ] JSON cho request nghiệp vụ; multipart cho file đính kèm. Riêng `/api/documents/upload` giữ endpoint nhưng thêm object_key thay file: media type/envelope mới còn cần chốt, không tự đổi thành JSON rồi làm hỏng caller multipart cũ. SSE cho stream.
-- [ ] Header quản trị dùng `X-Api-Key`; nghiệp vụ dùng `X-Access-Token`. Giữ đường dẫn BE đang gọi, không bắt BE chuyển sang endpoint sự kiện mới.
-- [ ] Danh sách API cũ mô tả tenant suy từ user, header tenant dự phòng. Thiết kế SQL mới bắt buộc tenant theo header: cần thống nhất xử lý thiếu/xung đột giữa header, body và danh tính đã xác thực; không tự chọn một giá trị khi mâu thuẫn.
-- [ ] Với tác vụ nền, không giả định ContextVar của HTTP tự tồn tại tới worker. Thiết kế rõ cách mang tenant, user, task ID và phạm vi tới worker.
+1. [ ] Có một nơi xây filter bắt buộc: collection kho BE + tenant + whitelist erp_doc_id, dùng chung RAG và tổng hợp.
+2. [ ] Áp filter trước dense/lexical/BM25 search, candidate fetch, đọc tài liệu trực tiếp, metadata, chunk kề, parent expansion và mindmap liên quan.
+3. [ ] Bộ lọc do model/user chọn thêm chỉ được AND; danh sách user chọn phải nằm trong whitelist. Rỗng luôn đóng quyền; không dựa vào hành vi build_filter cũ bỏ qua danh sách rỗng.
+4. [ ] Bỏ phụ thuộc SQL tính quyền ở luồng kho BE mới; giữ quyền chức năng riêng. Chỉ xoá `partition_access.py` khi không còn caller cần dùng.
+5. [ ] Tách store/tool kho luật và policy riêng; không OR kho luật vào filter kho BE để mở phạm vi.
+6. [ ] Rà soát history/cache/citation cũ khi chuyển/xoá/thu hồi quyền. Whitelist mới không tự xoá nội dung đã lưu trong hội thoại.
+7. [ ] Không coi top-k chunk là toàn bộ dữ liệu cho thống kê; chuyển sang nguồn đầy đủ hoặc nêu phạm vi thực sự đã lấy.
 
-### File sửa
+### File liên quan
 
-`backend/app/api/integration.py`, `core/runtime.py`, `core/context.py`, `api/identity.py`, `schemas/chat.py`, `schemas/agent.py`, `schemas/reports.py`, `api/chat.py`, `api/agent.py`, `api/reports.py`.
+`rag/vectorstore.py`, `rag/retrieval.py`, `tools/rag.py`, `services/document_search.py`, `services/ai_documents.py`, `services/vector_metadata.py`, `services/partition_access.py`, `agents/nodes/qa.py`, `agents/nodes/toolloop.py`, `api/mindmap.py` và các caller đọc tài liệu.
 
-## 5. Module B — Ingest và đồng bộ kho tri thức BE
+Có thể thêm `services/retrieval_scope.py` nếu cần tách xây filter khỏi `core/request_context.py` đang quản lý biên HTTP.
 
-### Hiện trạng
+### Kiểm thử và nghiệm thu
 
-- Có pipeline convert/OCR, chia chunk, embedding và upsert Qdrant.
-- Có API upload và ingest object MinIO; `ObjectStorage` đã có khả năng đọc bucket BE.
-- Có liên kết ERP document/version nhưng đang gắn với SQL repository và quyền do AI tự tính.
-- Collection hiện tại chưa được xác nhận tách đúng kho BE và kho pháp luật.
+Test đề xuất: `test_retrieval_scope.py`, test toolloop/search/metadata thực tế với Qdrant thử nghiệm.
 
-### Payload BE đã cung cấp
+- [ ] Whitelist A không trả B, user/role/tool không mở rộng được; thiếu/rỗng không tìm toàn kho.
+- [ ] Cùng doc ID khác tenant không khớp; kiểm cả read trực tiếp/metadata/chunk mở rộng.
+- [ ] BE đổi whitelist là truy hồi mới đổi ngay mà không sửa payload Qdrant.
+- [ ] RAG và tổng hợp dùng đúng một collection BE; kho luật áp policy riêng.
+- [ ] History/cache tuân theo chính sách thu hồi quyền được BE xác nhận.
 
-Upsert gồm các nhóm trường sau; kiểu dữ liệu, trường bắt buộc và envelope còn cần chốt:
+## 5. Module D — Text-to-SQL PostgreSQL chỉ đọc
 
-| Nhóm | Trường | Xử lý phía AI |
-|---|---|---|
-| Định danh | `doc_id`, `tenant_id`, `user_id` | `doc_id = sql:{Id}`; tenant payload phải khớp header; user là người thao tác |
-| Vị trí file | `bucket`, `object_key` | Tải đúng object; chỉ cho bucket/prefix được cấu hình |
-| File | `file_name`, `file_ext`, `file_size`, `sha256` | Kiểm tra định dạng, kích thước, checksum trước công bố index |
-| Kho | `partition_id`, `partition_type` | Loại kho `Common` / `Group` / `Personal`; metadata mô tả |
-| Chủ sở hữu | `owner_user_id`, `user_group_id`, `folder_id` | Không dùng suy ra quyền truy hồi |
-| Văn bản | `title`, `doc_code`, `issuing_agency`, `issued_date` | Metadata cho lọc, hiển thị, trích dẫn |
-| Phân loại | `document_type`, `field`, `security_level`, `access_level` | Giữ đúng mã BE; không tự suy diễn thứ bậc độ mật |
-| Hiệu lực | `effective_from`, `effective_to`, `keywords` | Metadata; quyền/điều kiện tra cứu vẫn theo BE |
-| Phiên bản | `version_group_id`, `version_no` | Giữ tham chiếu; BE nói không cần AI xử lý chuỗi phiên bản |
-| Audit | `created_by`, `created_time` | Phân biệt với user gửi sự kiện |
+### Yêu cầu và hiện trạng
 
-Delete gồm: `doc_id`, `tenant_id`, `user_id`, `reason`, `time`. Reason: `Deleted`, `Expired`, `Archived`, `Removed`.
+Account read-only đã kết nối thành công từ server: login, transaction READ ONLY và SELECT không lấy bản ghi trên AI_KnowledgeDocuments. Kết quả này chưa chứng minh toàn bộ policy bảng/cột hoặc Text-to-SQL đã chạy.
 
-### Quy trình upsert
-
-1. Nhận upsert qua **`POST /api/documents/upload`**; thêm `object_key` thay cho nội dung file, giữ endpoint BE đang gọi. Kiểm tra token, tenant, ID, schema; chỉ chấp nhận tài liệu đủ điều kiện `Effective` theo contract đã chốt. Quyền chức năng nạp giữ **`Ai.ReportSummary.Create`**; BE cấp quyền này cho vai trò quản lý kho. Quyền chức năng này không thay thế whitelist đọc tài liệu.
-2. Ghi nhận/nhận diện sự kiện để xử lý lặp an toàn. Không đưa việc tải/OCR dài vào request nếu BE cần ACK nhanh.
-3. Nếu nội dung/checksum và cấu hình embedding/chunking không đổi: cập nhật payload metadata toàn bộ chunk, không tính embedding lại.
-4. Nếu file mới/nội dung đổi: tải file tạm, kiểm checksum, convert/OCR, chia chunk, embedding và ghi một thế hệ chỉ mục mới.
-5. Chỉ công bố bộ chunk hoàn chỉnh sau khi ghi thành công; dọn bộ cũ sau khi đổi thế hệ. Không trộn chunk hai nội dung trong kết quả.
-6. Báo trạng thái thành công/thất bại theo cơ chế BE thống nhất; retry có giới hạn, không làm mất bản index hợp lệ do lỗi tải file nhất thời.
-
-Lưu ý: Qdrant không tự cung cấp transaction nhiều thao tác cho toàn bộ vòng đời này. Cần thiết kế manifest/thế hệ đang active hoặc cơ chế tương đương để retrieval không đọc trạng thái ghi dở.
-
-### Quy trình delete
-
-- [ ] Nhận gỡ qua **`DELETE /api/documents/{doc_id}`**; `doc_id` dạng `sql:{Id}`. Xoá bằng filter bắt buộc `tenant_id + erp_doc_id` trong collection kho BE; xoá tất cả chunk/thế hệ của tài liệu. Chốt reason/time ở DELETE body hay kênh khác và kiểm tra client/proxy hỗ trợ; không tự đổi method.
-- [ ] Không yêu cầu bản ghi SQL còn đọc được sau khi BE đã xoá mềm.
-- [ ] Gọi delete nhiều lần vẫn thành công nếu tài liệu đã vắng mặt.
-- [ ] Chặn ingest đang chạy hoặc sự kiện upsert cũ đưa tài liệu đã xoá trở lại.
-- [ ] Xoá cache/chỉ mục phụ liên quan; không xoá file gốc MinIO vì BE quản lý vòng đời file.
-- [ ] Không ảnh hưởng collection pháp luật, conversation hoặc tài liệu tenant khác.
-
-Mỗi bản mới là một `doc_id` mới; bản cũ BE gỡ bằng delete reason `Expired`. AI không cần tìm version trước, xử lý `ReplacedByDocId` hay quyết định phiên bản hiện hành. `version_group_id`/`version_no` chỉ lưu tham chiếu. Thế hệ index nội bộ ở trên là cơ chế chống ghi dở cho cùng tài liệu, không phải quản lý phiên bản nghiệp vụ.
-
-`version_no` BE chỉ yêu cầu lưu tham chiếu. Chống sự kiện đảo thứ tự cần thêm `event_id`/revision/thời gian có quy tắc so sánh hoặc đọc lại trạng thái chuẩn từ BE; không tự gán semantics thứ tự cho `version_group_id`.
-
-### Bootstrap và đối soát
-
-- [ ] Nạp ban đầu từ bảng theo điều kiện mục 2.2, theo từng tenant, có phân trang và checkpoint.
-- [ ] Không quét bucket; chỉ tải object thuộc các dòng đủ điều kiện.
-- [ ] Đối soát định kỳ để phát hiện tài liệu bị xoá/thu hồi nhưng lỡ sự kiện. Chỉ đọc manifest hợp lệ chưa đủ: phải so với các ID đang index hoặc lấy danh sách tombstone/thay đổi.
-- [ ] Thống kê số tài liệu đủ điều kiện, đã index, lỗi, thiếu object và chunk mồ côi.
-
-### Metadata chuẩn trên mỗi chunk
-
-Tối thiểu: `erp_doc_id`, `tenant_id`, `partition_id`, `folder_id`, `document_type`, `security_level`, `version_no`, `chunk_index`, nguồn/trang/mục nếu parser có, checksum và định danh thế hệ index.
-
-Có thể lưu thêm metadata BE cung cấp để hiển thị/giải thích nguồn. Không lưu ACL user/role, token hoặc MinIO secret. `doc_type` hiện có có thể là đuôi file; phải tách `file_ext` khỏi `document_type` nghiệp vụ.
-
-### File sửa/thêm
-
-- Sửa: `api/documents.py`, `schemas/documents.py`, `rag/ingestion.py`, `rag/vectorstore.py`, `services/vector_metadata.py`, `services/ai_documents.py`, `services/object_storage.py`, `core/config.py`.
-- Thêm đề xuất: `services/knowledge_sync.py`, schema sự kiện tương ứng, script bootstrap/đối soát trong `backend/scripts/`. Handler sự kiện đặt trong `api/documents.py` hoặc module nội bộ được router hiện tại gọi; **không cần thêm public endpoint `knowledge_events`**.
-- Tái sử dụng converter/OCR/chunker/embedding; không viết lại nếu đáp ứng định dạng BE gửi.
-
-## 6. Module C — Quyền và truy hồi Qdrant
-
-### Hiện trạng cần sửa
-
-- `build_filter()` bỏ qua `doc_ids=[]`, gây sai nghĩa whitelist rỗng.
-- `services/ai_documents.py` đang đọc `repo.document_ids()` để tự tính quyền SQL.
-- Có nhánh OR cho kho pháp luật chung; phải tách collection và policy để không mở rộng kho BE ngoài whitelist.
-- `toolloop.py` chỉ ép phạm vi cho một số tool; cần hàng rào dùng chung cho cả đọc tài liệu và mở rộng chunk.
-- `metadata_filter_required` hiện mặc định false; không dùng cờ chuyển tiếp này để bỏ tenant trong luồng kho BE mới.
+Code vẫn phụ thuộc MSSQL/T-SQL ở discovery, policy, driver và repository; ai_session còn bắt buộc mssql+aioodbc. Không thể chỉ đổi connection string. Whitelist tài liệu không cấp quyền truy vấn dữ liệu nhân sự/nghiệp vụ.
 
 ### Việc phải làm
 
-- [ ] Tạo một hàm/service xây phạm vi bắt buộc: collection kho BE + tenant header + whitelist ERP document IDs.
-- [ ] Áp dụng trước search dense, lexical, BM25, rerank candidate fetch, document search, đọc nguyên văn, lấy metadata, lấy chunk kề và mở rộng parent.
-- [ ] Mọi filter do model/người dùng chọn chỉ được AND thêm; không OR để mở quyền.
-- [ ] Cùng ID ở tenant khác không được khớp. Không bỏ tenant chỉ vì ID hiện tại có vẻ duy nhất.
-- [ ] Kho pháp luật có tool/store riêng và quy tắc quyền riêng; thiếu quyền kho BE không đồng nghĩa tự được tìm mọi nguồn khác.
-- [ ] Chuyển/xoá tài liệu hoặc đổi quyền phải rà soát cache, bộ nhớ hội thoại và trích dẫn cũ. Whitelist search mới không tự xoá nội dung đã lưu trong history; cần chốt phạm vi bảo đảm khi thu hồi quyền.
-- [ ] Với thông tin định lượng, không cộng các chunk top-k rồi coi là tổng toàn kho. Cần truy vấn nguồn đầy đủ hoặc ghi rõ phạm vi mẫu/tài liệu đã thu thập.
+1. [ ] Thêm driver PostgreSQL, thống nhất dialect parser/generator/executor; xử lý quoted identifiers và metadata schema/quan hệ/catalog đúng PostgreSQL.
+2. [ ] Dùng allowlist bảng/cột và danh mục cấm PII do BE xác nhận, gồm số định danh/tài khoản ngân hàng/địa chỉ ở Hrm_EmployeeProfile và các bảng liên quan.
+3. [ ] Ép TenantId theo header đã xác thực trên mọi nguồn bảng có cột này, kể cả JOIN/CTE/subquery/lookup. Parameter binding; model không sửa được tenant/policy.
+4. [ ] Bảng không TenantId và host tenant NULL phải có policy riêng; không coi là công khai hoặc đọc mọi tenant.
+5. [ ] Kiểm một truy vấn đọc hợp lệ, chặn DML trong CTE, nhiều statement, DDL và hàm nguy hiểm. Chạy transaction READ ONLY, statement timeout, giới hạn dòng và số lần sửa SQL; account DB cũng chỉ đọc.
+6. [ ] Phân biệt lỗi, rỗng và dữ liệu bị cắt. Không diễn giải rỗng thành 0; không lập báo cáo đầy đủ từ preview bị cắt.
+7. [ ] Trả query_id, bảng/cột, điều kiện, số dòng và cảnh báo; chỉ trả SQL chuẩn hoá nếu contract cho phép, không lộ credentials/PII qua log/response.
+8. [ ] Rà soát các đường ghi DB còn tồn tại và chuyển trách nhiệm theo F; không chạy bằng account read-only rồi bỏ qua lỗi ghi.
+9. [ ] Giữ quyền bảng/cột theo policy đã xác nhận; roles từ body không tự mở quyền.
 
-### File sửa/thêm
+### File liên quan
 
-Sửa `rag/vectorstore.py`, `rag/retrieval.py`, `tools/rag.py`, `services/document_search.py`, `services/ai_documents.py`, `services/vector_metadata.py`, `agents/nodes/qa.py`, `agents/nodes/toolloop.py`, các đường đọc tài liệu/mindmap liên quan.
+`services/erp_discovery.py`, `services/erp_sql_catalog.py`, `services/erp_sql_policy.py`, `services/text2sql/`, `db/erp_session.py`, `db/ai_session.py`, `db/ai_repository.py`, `db/erp_auth.py`, `db/ai_models.py`, `schemas/erp.py`, `tools/data.py`, `core/config.py`, `backend/pyproject.toml` và lockfile khi đổi dependencies.
 
-Thêm đề xuất `services/retrieval_scope.py`. Bỏ phụ thuộc tính ACL ở `services/partition_access.py` trong chế độ tích hợp mới; chỉ xoá file khi không còn caller ở workflow khác.
+Tìm và thay SQL đặc thù như sp_getapplock, json_value/isjson, system views SQL Server, cú pháp hạn dòng và thời gian. Reflection không tự sửa SQL viết tay. Không bỏ hỗ trợ deployment cũ nếu còn được dùng mà chưa có phương án chuyển.
 
-## 7. Module D — Text-to-SQL PostgreSQL
+### Kiểm thử và nghiệm thu
 
-### Hiện trạng
+Test đề xuất: `test_postgres_policy.py` và cập nhật test discovery/policy, chạy với PostgreSQL thử nghiệm.
 
-Code hiện dùng engine discovery, SQL policy, catalogue và thực thi có kiểm soát nhưng nhiều chỗ phụ thuộc SQL Server: sinh T-SQL, metadata SQL Server, driver MSSQL. `ai_session.py` còn bắt buộc `mssql+aioodbc`.
+- [ ] JOIN/CTE/subquery/lookup giữ đúng tenant; hỏi tenant khác không đổi phạm vi.
+- [ ] Cột nhạy cảm bị chặn cả qua alias/wildcard/truy vấn lồng nhau.
+- [ ] DML/DDL/multiple statements bị chặn; READ ONLY và timeout có hiệu lực thật.
+- [ ] Các chỉ tiêu mẫu khớp SQL đối chiếu, có điều kiện/kỳ/đơn vị rõ ràng.
+- [ ] Kiểm lại lỗi aggregate chưa được cấp bảng/cột và slide nguồn DB từng trả 502; không sửa bằng mở mọi bảng hoặc tắt policy.
 
-BE sẽ cấp account PostgreSQL chỉ đọc. Không thử kết nối bằng account quản trị hoặc dùng account read-only để chạy các đường ghi nghiệp vụ AI đang có.
+## 6. Module E — Tổng hợp báo cáo từ file, kho và DB
 
-### Việc phải làm
+### Contract và hiện trạng
 
-- [ ] Hỗ trợ driver PostgreSQL và dialect parser/generator/executor nhất quán; xử lý tên bảng/cột có dấu ngoặc kép và phân biệt hoa thường.
-- [ ] Discovery lấy schema/quan hệ/catalog từ PostgreSQL và mô tả nghiệp vụ BE cung cấp.
-- [ ] Dùng danh sách bảng/cột được phép, chặn cả truy vấn trực tiếp và qua JOIN, subquery, CTE, `SELECT *` tới cột cấm.
-- [ ] Chặn dữ liệu cá nhân nhạy cảm trong `Hrm_EmployeeProfile` và các bảng khác theo danh mục BE xác nhận; không chỉ dựa vào prompt.
-- [ ] Ép `TenantId = X-Tenant-Id` trên mọi bảng vật lý có cột này, kể cả lookup/discovery và truy vấn phụ. Không thêm điều kiện cuối câu một cách cơ học làm sai JOIN.
-- [ ] Bảng không có TenantId chỉ được mở theo policy riêng; không coi mặc định là dữ liệu công khai.
-- [ ] Chốt host tenant NULL: không diễn giải thiếu header thành quyền đọc mọi tenant.
-- [ ] Parameter binding cho tenant/giá trị; model không được thay tenant, cấu hình kết nối hoặc policy.
-- [ ] Chỉ cho một truy vấn đọc hợp lệ, chặn DML trong CTE, nhiều statement, DDL, gọi hàm nguy hiểm và tác vụ ngoài phạm vi đọc dữ liệu.
-- [ ] Transaction PostgreSQL READ ONLY + statement timeout; account DB cũng chỉ có quyền đọc. Có giới hạn dòng, thời gian và số lần sửa SQL.
-- [ ] Truy vấn lỗi/rỗng phải trả trạng thái đúng; không suy ra 0 từ không có dữ liệu.
-- [ ] Kết quả bị cắt không dùng lập báo cáo đầy đủ; yêu cầu SQL tổng hợp hoặc thu hẹp phạm vi.
-- [ ] Trả `query_id`, bảng/cột đã dùng, điều kiện nghiệp vụ/tenant, số dòng, cảnh báo và SQL chuẩn hoá nếu contract cho phép. Không đưa credentials hoặc giá trị nhạy cảm vào kết quả/log.
-- [ ] Quyền tài liệu không thay thế policy DB nghiệp vụ. Role BE gửi không được tự mở quyền đọc bảng/cột.
-
-### File sửa
-
-`services/erp_discovery.py`, `services/erp_sql_catalog.py`, `services/erp_sql_policy.py`, các module trong `services/text2sql/`, `db/erp_session.py`, `db/ai_session.py`, `db/ai_repository.py`, `db/erp_auth.py`, `db/ai_models.py`, `schemas/erp.py`, `tools/data.py`, cấu hình và dependency driver.
-
-Rà soát thêm tất cả SQL đặc thù MSSQL ở service/repository: `sp_getapplock`, `json_value`, `isjson`, system views, cú pháp hạn dòng và hàm thời gian. Reflection bảng không tự giải quyết được các SQL viết tay này.
-
-## 8. Module E — Tổng hợp báo cáo từ file và nhiều nguồn
-
-### Yêu cầu đầu vào/đầu ra
-
-Input: câu chat, lịch sử cần thiết, không/có một hoặc nhiều file đính kèm, whitelist tài liệu, tenant/user, task ID và thông tin mẫu/thể thức nếu có. Endpoint giữ `POST /api/reports/aggregate`.
-
-Ví dụ JSON BE đã gửi (contract đầu vào, chưa phải schema hiện tại đã hỗ trợ):
+Giữ `POST /api/reports/aggregate`. JSON mẫu BE đã cung cấp:
 
 ```json
 {
@@ -258,299 +292,155 @@ Ví dụ JSON BE đã gửi (contract đầu vào, chưa phải schema hiện t�
 }
 ```
 
-Giữ tên `roles` dạng mảng theo ví dụ, không dùng nó tự quyết quyền. Headers vẫn đi kèm như contract chung; kiểm tra khớp user/tenant với body. Khi user chọn tài liệu kho, danh sách doc_ids đã là danh sách được BE thu hẹp. Khi chỉ đính kèm file, BE có thể bỏ doc_ids: chỉ dùng file đã cấp quyền và các nguồn khác được phép, không tự search kho. Tên trường file ID/số lượng file còn cần chốt; không coi ví dụ trên là đã có trường file.
+A đã nhận các trường này, thêm file_id/history và truyền vào state. File-only có thể thiếu doc_ids, khi đó kho BE đóng. BE chọn tài liệu cụ thể thì danh sách đã là phạm vi thu hẹp. Contract nhiều file còn cần chốt.
 
-Output: câu trả lời tổng hợp, các mục/bảng báo cáo, nguồn tài liệu + đoạn trích, provenance truy vấn DB, cảnh báo/thiếu dữ liệu, kết quả kiểm tra và file DOCX cho BE.
+Hiện pipeline vẫn mặc định truy vấn ERP rồi dựng bảng Word; nhánh tài liệu cũ chuyên bảng kiểm kê thiết bị. Các biểu đồ/đối chiếu cũ không có đầu vào tương ứng ở nhánh ERP mới. Chưa có luồng tự kết hợp nhiều nguồn.
 
-### Hiện trạng
+### Việc phải làm theo luồng xử lý
 
-- `report.py` mặc định gọi một truy vấn ERP từ câu hỏi gốc, rồi dựng bảng Word từ `data.queries`.
-- Nhánh tài liệu cũ chủ yếu đọc bảng kiểm kê thiết bị trong báo cáo đơn vị; không phải tổng hợp tự do nhiều tài liệu.
-- Có code biểu đồ/đối chiếu nhân sự, thiết bị nhưng nhánh ERP mới không tạo dữ liệu đầu vào tương ứng.
-- `toolloop.py` đã có vòng chọn công cụ nhưng chưa phải pipeline thu thập bằng chứng và xuất báo cáo nhiều nguồn. Tool `generate_docx` hiện đánh dấu side effect và bị dừng chờ duyệt trong vòng lặp; không ghép nguyên vòng lặp rồi kỳ vọng nó tự xuất file.
-
-### Pipeline cần xây
-
-1. **Chuẩn hoá yêu cầu:** chủ đề, kỳ, phạm vi, tiêu chí, tài liệu được phép, tệp đính kèm. Nếu thiếu thông tin quyết định thì yêu cầu bổ sung; giả định phải được ghi lại và truyền tới truy vấn.
-2. **Lập kế hoạch nguồn:** model chọn công cụ trong danh sách đã được code giới hạn. Kho chung/nhóm/cá nhân là metadata của nguồn được phép, không phải lý do mở whitelist.
-3. **Đọc file đính kèm:** parse nội dung và bảng; giữ file ID, trang/mục, đoạn trích. Nếu file đủ bằng chứng thì có thể không cần truy vấn nguồn khác.
-4. **Tìm kho:** tìm nội dung liên quan trong whitelist. Với yêu cầu tổng hợp nhiều báo cáo, có chiến lược thu thập đủ tài liệu thay vì chỉ dùng vài chunk top-k.
-5. **Truy vấn DB:** dùng công cụ PostgreSQL có policy cho các chỉ tiêu cần dữ liệu cấu trúc/tổng toàn bộ.
-6. **Hợp nhất:** khử trùng theo tài liệu/phiên bản/nội dung; phân biệt kỳ, đơn vị đo và phạm vi; không cộng đôi cùng dữ liệu đến từ file và DB.
-7. **Tính toán:** dùng code/SQL cho tổng, chênh lệch, tỷ lệ; lưu nguồn toán hạng. Không yêu cầu model tự bịa phép tính rồi kiểm bằng việc con số có xuất hiện đâu đó trong nguồn.
-8. **Viết báo cáo:** kết luận có bằng chứng, nêu mâu thuẫn và phần thiếu. Không mặc định CSDL luôn đúng hơn tài liệu; áp quy tắc ưu tiên nguồn BE/nghiệp vụ thống nhất.
-9. **Kiểm tra:** đối chiếu số, citation, phạm vi, dữ liệu bị cắt, độ đầy đủ; lỗi thì sửa giới hạn số lượt hoặc trả thiếu dữ liệu rõ ràng.
-10. **Xuất DOCX:** dựng từ chính nội dung cuối đã kiểm tra. Xuất file là bước tất định được workflow cho phép, không phụ thuộc model tự gọi tool ghi.
-11. **Bàn giao:** câu trả lời và file cùng provenance; cập nhật task tiến độ/kết quả.
+1. [ ] Hiểu chủ đề, kỳ, phạm vi, chỉ tiêu; ghi giả định và truyền chúng thật sự vào truy vấn. Thiếu thông tin quyết định thì hỏi bổ sung.
+2. [ ] Lập kế hoạch công cụ theo nguồn được phép: file đính kèm, kho BE theo whitelist, DB theo policy, kho luật riêng khi được phép.
+3. [ ] Parse file/bảng/OCR và giữ trang/mục/đoạn trích. File đủ dữ liệu thì không ép gọi DB/kho.
+4. [ ] Thu thập tài liệu kho đủ cho yêu cầu tổng hợp; không dùng vài top-k chunk để kết luận tổng toàn kho.
+5. [ ] Truy vấn PostgreSQL cho dữ liệu cấu trúc/chỉ tiêu tổng hợp cần nguồn đầy đủ.
+6. [ ] Hợp nhất bằng chứng: khử trùng, phân biệt kỳ/đơn vị/phạm vi; không cộng đôi cùng dữ liệu từ file và DB.
+7. [ ] Tính tổng/tỷ lệ/chênh lệch bằng code/SQL, lưu nguồn toán hạng. Không chỉ kiểm con số có tình cờ xuất hiện ở đâu đó trong dữ liệu.
+8. [ ] Viết câu trả lời có nguồn, nêu thiếu dữ liệu và mâu thuẫn. Quy tắc ưu tiên DB hay tài liệu ký phải theo nghiệp vụ đã thống nhất.
+9. [ ] Kiểm số, phép tính, citation, độ đầy đủ và preview bị cắt; sửa giới hạn lượt hoặc báo rõ không đủ dữ liệu.
+10. [ ] Dựng DOCX từ cùng nội dung cuối đã kiểm tra. Xuất file là bước workflow tất định; tool generate_docx trong toolloop cũ đang bị chặn side effect nên không ghép nguyên loop rồi chờ tự xuất.
+11. [ ] Trả final answer, sections/bảng, nguồn, cảnh báo, validation và download_url theo F.
 
 ### File đính kèm
 
-- [ ] Dùng **`POST /api/agent/upload` với `ingest=false`** (BE đang gọi) để nhận `file_id`, request tổng hợp sau dùng JSON; chốt contract nhiều file. Giữ khác biệt với đường chat tạo bản ghi kho cá nhân rồi gọi `/api/documents/upload`: đường đó là ingest lâu dài do BE quản lý.
-- [ ] Kiểm quyền file theo tenant/user, giới hạn kích thước/định dạng, OCR khi cần.
-- [ ] Tái sử dụng `services/report_sources.py` nếu cần retrieval cho file dài. Chỉ mục nguồn tạm hiện đã tách collection và có TTL.
-- [ ] Không đồng nhất file đính kèm với tài liệu kho đã được duyệt. Muốn lưu lâu dài vào kho phải qua vòng đời BE.
-- [ ] Không tự upload lại vào kho BE hoặc tạo bản ghi tài liệu vì người dùng đính kèm để làm báo cáo.
+- [ ] Giữ `POST /api/agent/upload` multipart, `ingest=false`, trả file_id; JSON yêu cầu báo cáo tham chiếu file đó.
+- [ ] Phân biệt truyền bytes (multipart) với quyết định nạp kho (ingest). Endpoint hiện mặc định ingest=true cho giao diện cũ nên BE phải gửi rõ false.
+- [ ] Kiểm file theo tenant/user, định dạng/kích thước; tái sử dụng ReportSource cho file dài, chỉ mục tạm có TTL.
+- [ ] Không tự lưu file tạm thành tài liệu kho hoặc tạo bản ghi BE. Tài liệu lâu dài phải qua vòng đời ingest B.
+- [ ] Nếu BE muốn file tạm cũng gửi object_key, chốt contract bổ sung trước; không đổi âm thầm đường multipart hiện có.
 
-### File sửa/thêm
+### File liên quan
 
-- Sửa: `schemas/reports.py`, `api/reports.py`, `agents/state.py`, `agents/graph.py`, `agents/nodes/report.py`, `agents/nodes/toolloop.py`, `agents/prompts.py`, `tools/registry.py`, `tools/rag.py`, `tools/data.py`.
-- Tái sử dụng và điều chỉnh: `services/report_sources.py`, `services/session_files.py`, `documents/parser.py`, `documents/verify.py`, `documents/docx_builder.py`, `agents/references.py`.
-- Thêm đề xuất: `agents/nodes/report_research.py` để thu thập bằng chứng và schema evidence/provenance có cấu trúc.
-- Rà soát `agents/planner.py`: planner nghiệp vụ hiện không thay thế planner chọn nguồn bên trong báo cáo.
-- Nếu giữ giao diện local: sửa `frontend/js/app.js` và `frontend/js/api.js` để không ép nguồn `csdl`, hỗ trợ file/whitelist theo contract.
+`schemas/reports.py`, `api/reports.py`, `agents/state.py`, `agents/graph.py`, `agents/nodes/report.py`, `agents/nodes/toolloop.py`, `agents/prompts.py`, `tools/registry.py`, `tools/rag.py`, `tools/data.py`.
 
-## 9. Module F — Tác vụ nền, tiến độ, file kết quả
+Tái sử dụng `services/report_sources.py`, `services/session_files.py`, `documents/parser.py`, `documents/verify.py`, `documents/docx_builder.py`, `agents/references.py`. Thêm đề xuất `agents/nodes/report_research.py` và schema bằng chứng. Planner chọn nghiệp vụ hiện có không thay thế planner chọn nguồn trong báo cáo.
+
+Nếu giữ giao diện local, sửa `frontend/js/app.js`, `frontend/js/api.js` để không ép nguồn csdl và hỗ trợ file/phạm vi theo contract.
+
+### Kiểm thử và nghiệm thu
+
+Test đề xuất: `test_report_research.py` và cập nhật test report_sources/toolloop/report.
+
+- [ ] Chỉ file; chỉ kho; chỉ DB; kết hợp nhiều nguồn; file không đủ dữ liệu; nguồn lỗi/rỗng/bị cắt.
+- [ ] JSON mẫu BE không mất trường; whitelist được giữ tới công cụ thực tế.
+- [ ] Không cộng trùng; phép tính truy ngược được; không giả toàn bộ từ top-k.
+- [ ] Final answer và DOCX cùng số liệu/nguồn; có cảnh báo khi mâu thuẫn.
+- [ ] Không lẫn phần suy nghĩ Qwen vào câu trả lời/DOCX. Rà soát cả QA/agent SSE và đồng bộ model Agent BE với model phục vụ thật.
+
+## 7. Module F — Tác vụ nền, tiến độ và giao DOCX
+
+### Yêu cầu và hiện trạng
+
+BE gửi `X-Erp-Task-Id` cho báo cáo chạy theo tác vụ. BE hiện kéo file từ AI qua DownloadAsync: đường dẫn bắt đầu `/api/` và chứa `/download/`; báo cáo dùng `/api/reports/download/{name}`.
+
+A đã giữ task ID và snapshot quyền; hệ thống còn hàng đợi, progress và output tracking cũ gắn với ghi MSSQL. Chưa hoàn tất thiết kế chạy với account DB chỉ đọc.
 
 ### Việc phải làm
 
-- [ ] Gắn mỗi lượt với `X-Erp-Task-Id`; kiểm task thuộc đúng tenant/user và đúng loại nghiệp vụ theo contract BE.
-- [ ] Có các giai đoạn tiến độ: nhận yêu cầu, đọc file, tìm nguồn, truy vấn, tổng hợp, kiểm tra, xuất file, hoàn tất/lỗi.
-- [ ] Chốt BE gọi polling hay AI callback. SSE là kênh stream khi kết nối còn mở, không thay thế trạng thái bền vững của job nền.
-- [ ] Chốt nơi lưu job/lease/retry. Account PostgreSQL chỉ đọc không đáp ứng hàng đợi và các đường ghi SQL hiện tại.
-- [ ] Không giữ transaction DB đọc suốt thời gian chờ LLM hoặc OCR.
-- [ ] Theo client BE hiện tại, **BE kéo file từ AI**. Trả `download_url` dạng **`/api/reports/download/{name}`** cho báo cáo; đường dẫn phải bắt đầu `/api/` và chứa `/download/`. BE `DownloadAsync` đang kiểm tra quy tắc này. Không trả local `output_path`, `minio:` hoặc URL tuỳ ý thay download_url. Kiểm quyền tải và thời hạn file vẫn phải chốt. Không cần xây API upload DOCX về BE nếu không có yêu cầu mới.
-- [ ] Chốt thời hạn file, giới hạn tải và nơi BE lưu lâu dài; người dùng nhận file qua BE có kiểm quyền.
-- [ ] Trả nguồn tài liệu với `doc_id`, chunk/trang/mục nếu có, đoạn trích; nguồn file đính kèm với `file_id`; nguồn SQL với query ID, bảng, điều kiện, cảnh báo.
-- [ ] Chốt thu hồi quyền trong khi job đang chạy: whitelist snapshot tại lúc hỏi hay phải xin lại trước khi trả kết quả. Không coi job cũ tự cập nhật quyền.
+1. [ ] Kiểm task đúng tenant/user/loại nghiệp vụ; xác định bên tạo và ghi AI_Tasks, summary, output version, source reference, index status.
+2. [ ] Chốt nơi lưu job/lease/retry và API BE cập nhật trạng thái/tiến độ/kết quả. Account chỉ đọc không thay thế kho job bền vững.
+3. [ ] Có tiến độ nhận yêu cầu → đọc file/tìm nguồn/truy vấn → tổng hợp → kiểm tra → xuất file → hoàn tất/lỗi.
+4. [ ] Chốt polling/callback. SSE phục vụ stream khi kết nối còn mở, không thay trạng thái job bền vững.
+5. [ ] Không giữ transaction DB đọc trong lúc chờ LLM/OCR.
+6. [ ] Trả download_url tương thích BE và kiểm quyền tải theo tenant/user; không dùng local output_path, URI MinIO hay URL tuỳ ý thay đường download.
+7. [ ] Chốt thời hạn artifact, số lần tải và xác nhận BE đã nhận; BE lưu lâu dài và phục vụ người dùng qua API BE.
+8. [ ] Nguồn tài liệu gồm doc_id + đoạn trích/trang/mục; nguồn file tạm có file_id; nguồn SQL có query_id, bảng, điều kiện, cảnh báo. Không lộ secret/PII.
+9. [ ] Chốt quyền đổi trong lúc job đang chạy/retry/history: giữ snapshot tại lúc hỏi hay xin lại whitelist trước khi bàn giao.
+10. [ ] Phục hồi khi process restart, worker mất lease, callback/poll lỗi hoặc client ngắt SSE; không sinh hai kết quả không kiểm soát.
 
-### File sửa/thêm
+Không cần xây API AI upload DOCX về BE theo phương án mặc định hiện tại; giữ BE pull trừ khi có yêu cầu mới.
+
+### File liên quan
 
 `services/task_queue.py`, `services/tasks.py`, `services/erp_tasks.py`, `services/ai_outputs.py`, `agents/progress.py`, `api/tasks.py`, `api/files.py`, `api/reports.py`, `schemas/tasks.py`, `schemas/reports.py`.
 
-Thêm `services/be_client.py` nếu cần gọi API tiến độ/kết quả BE. Không tự cho rằng callback hoặc API ghi đã tồn tại.
+Thêm `services/be_client.py` nếu cần gọi API tiến độ/kết quả. Không coi API callback đã tồn tại khi chưa có contract.
 
-## 10. Giữ lại, thay thế và dọn code cũ
+### Kiểm thử và nghiệm thu
+
+Test đề xuất: `test_report_delivery.py`, cập nhật `test_uc37.py` và test BE contract.
+
+- [ ] Task sai tenant/user bị chặn; worker phục hồi đúng snapshot; retry không tự mở quyền.
+- [ ] Có tiến độ/trạng thái cuối và lỗi truy vết được theo task/request ID.
+- [ ] BE tải được DOCX qua đúng đường download, tải chéo tenant bị chặn.
+- [ ] Restart/retry không mất job hoặc ghi đè kết quả sai; hoạt động mà không ghi bằng account read-only.
+
+## 8. Các điểm cần BE xác nhận trước khi triển khai tiếp
+
+Chỉ giữ những câu hỏi chưa có câu trả lời; khi được xác nhận, cập nhật thẳng module phụ trách và xoá câu hỏi tương ứng ở đây.
+
+| Module | Cần xác nhận |
+|---|---|
+| A | Nghiệm thu header tenant bắt buộc, đối chiếu body/account và mã lỗi đang triển khai; thống nhất role/roles ở caller chat, giới hạn whitelist và dữ liệu host NULL |
+| B | JSON upsert cụ thể và lịch chuyển multipart cũ; kiểu dữ liệu/null/bắt buộc; có thêm lifecycle/approval để AI kiểm hay BE bảo đảm sự kiện chỉ cho tài liệu đủ điều kiện |
+| B | Upload kho cá nhân/nhóm có luôn Effective không; chuyển về Draft/thu hồi duyệt có gửi delete không, reason nào |
+| B | event_id/revision, cách sinh/thứ tự/retry; DELETE body có được giữ qua client/proxy; tên thời điểm time hay occurred_at, định dạng và timezone |
+| B | ACK/job API, retention/quyền đọc job, polling interval, replay sự kiện và bootstrap/đối soát |
+| B | Endpoint HTTPS/cổng, account và bucket dev/test s3.tpvtech.vn; không tự dùng credentials của môi trường MinIO khác |
+| C | Thu hồi quyền với history/cache/citation cũ; kho pháp luật được dùng tự động hay cần quyền/cờ nguồn riêng |
+| D | Allowlist bảng/cột, cấm PII, bảng không TenantId/host; phiên bản PostgreSQL đích, statement timeout và TLS |
+| E | Tên trường/mức hỗ trợ nhiều file; quy tắc ưu tiên dữ liệu DB so với tài liệu ký và xử lý số liệu mâu thuẫn |
+| F | API tiến độ/kết quả, bên ghi từng bảng nghiệp vụ, polling/callback/SSE, retention/download và xử lý quyền thay đổi giữa job |
+
+JSON upsert bất đồng bộ/job API và quyền delete ngang quyền nạp là phương án phía AI đã trả lời BE; chưa có bằng chứng BE đã xác nhận đầy đủ schema hoặc các API này đã được triển khai.
+
+## 9. Môi trường, triển khai và dọn code
+
+### Bằng chứng môi trường đã có
+
+| Hạng mục | Kết quả đã kiểm tra | Việc tiếp theo |
+|---|---|---|
+| Code server kien | Trước khi làm A, cây Git giống local; backend service chạy từ `/home/abc/kien_workspace/TPV-chatbot-btl` | Chưa deploy A; kiểm lại commit/service trước mỗi lần triển khai |
+| Code server yuu | Khác local và thiếu module | Không mặc định dùng làm bản đích |
+| PostgreSQL | Login/READ ONLY/SELECT kiểm tra quyền thành công; server trả 19.0, tài liệu ghi 17; lúc thử chưa có TLS và venv kien chưa có driver | Xác nhận phiên bản/TLS/policy, triển khai D |
+| MinIO 192.168.1.170:9000 | TCP/HTTP timeout từ server AI, chưa xác thực được bucket/key | Không dùng kết quả này để kết luận credentials sai |
+| MinIO dev/test | Chọn s3.tpvtech.vn theo chỉ đạo mới, chưa test ở lượt này | Kiểm endpoint/credentials/bucket được cấp rồi kiểm đọc |
+
+Không ghi mật khẩu/token/secret thật vào tài liệu, ví dụ payload hoặc log test.
+
+### Kế hoạch cutover
+
+1. [ ] Xác định đúng service, working directory, commit và cấu hình môi trường đích.
+2. [ ] Chốt contract còn chặn triển khai; kiểm kết nối DB/MinIO bằng account dịch vụ.
+3. [ ] Backup manifest/index/mapping, bootstrap collection kho BE và kiểm số lượng tài liệu/chunk; giữ kho luật nguyên vẹn.
+4. [ ] Chạy test từng module rồi end-to-end với BE: upsert → RAG → báo cáo từ kho/file/DB → download → delete.
+5. [ ] Chuyển caller/config theo lịch, theo dõi lỗi/tiến độ/độ đầy đủ, có rollback.
+6. [ ] Chỉ dọn mapping/ACL/collection cũ sau khi không còn caller và đã nghiệm thu.
+
+### Hướng giữ hoặc thay code cũ
 
 | Thành phần | Hướng xử lý |
 |---|---|
-| Converter, OCR, chunking, embedding, reranker | Giữ, điều chỉnh metadata và routing collection |
-| DOCX builder, references, kiểm số | Giữ, mở rộng kiểm provenance và phép tính |
-| ObjectStorage đọc MinIO | Giữ, xác thực bucket/prefix và xử lý FileUrl theo contract |
-| Collection pháp luật và versioning luật | Giữ riêng, không xoá khi bootstrap kho BE |
-| `partition_access.py` và SQL ACL trong `ai_documents.py` | Bỏ khỏi luồng kho BE mới; xoá sau khi không còn caller |
-| Nhánh báo cáo cố định nhân sự/thiết bị | Thay trong workflow tổng hợp mới; giữ chức năng chuyên biệt nếu còn được dùng |
-| AI tự tạo/sửa bản ghi tài liệu, task, kết quả trong SQL | Rà soát, chuyển theo trách nhiệm hai bên; account mới chỉ đọc |
-| `doc_id=[]` nghĩa không lọc | Bỏ semantics này ở whitelist quyền |
-| OR kho luật vào filter kho BE | Thay bằng tool/store riêng và policy nguồn rõ ràng |
-| Driver và SQL MSSQL | Thay ở các đường chuyển PostgreSQL; không xoá hỗ trợ cũ nếu vẫn có deployment cần dùng |
+| Converter/OCR/chunker/embedding/reranker | Tái sử dụng, đổi metadata và routing collection |
+| DOCX builder/references/kiểm số | Tái sử dụng, bổ sung kiểm phép tính và bằng chứng |
+| ObjectStorage | Tái sử dụng đọc MinIO, kiểm bucket/prefix và môi trường |
+| Kho pháp luật và versioning luật | Giữ riêng; không xoá khi chuyển kho BE |
+| SQL ACL, partition_access, AiServerDocId | Bỏ phụ thuộc ở luồng mới sau migration; chỉ xoá code khi hết caller |
+| Báo cáo cố định nhân sự/thiết bị | Thay trong workflow tổng hợp mới; giữ nghiệp vụ chuyên biệt nếu còn dùng |
+| Đường AI ghi tài liệu/task/output vào DB | Chuyển theo phân công BE/AI; không dùng account chỉ đọc để ghi |
+| API soát/tóm tắt/mindmap/slide/mẫu | Giữ tương thích, kiểm hồi quy khi đổi DB/ID/collection |
 
-Không xoá bucket, collection cũ, dữ liệu hoặc script vận hành trước khi xác nhận migration và rollback.
+Không xoá bucket/collection/dữ liệu thật trong bước chỉnh code. Gợi ý metadata UC14 chưa có API là backlog riêng, không tự coi là điều kiện bắt buộc của kế hoạch này.
 
-## 11. Kiểm thử và tiêu chí nghiệm thu
+### Hồ sơ bàn giao
 
-### Ingest/đồng bộ
+- Contract OpenAPI/ví dụ request-response đúng bản triển khai, gồm lỗi và job.
+- Cấu hình mẫu không chứa secret, hướng dẫn bootstrap/đối soát và vận hành.
+- Kết quả test từng module và end-to-end, danh sách thay đổi, hướng dẫn rollback.
+- Xác nhận BE nhận file/nguồn/tiến độ và không còn phụ thuộc các đường ghi DB bị bỏ.
 
-- [ ] Effective + đủ điều kiện được nạp; Draft/Expired/Archived/chưa duyệt không được nạp.
-- [ ] Mẫu, slide, backup cùng bucket không lọt vào collection kho BE.
-- [ ] Gửi upsert trùng không tăng số chunk vô hạn.
-- [ ] Sửa metadata/chuyển folder/kho cập nhật mọi chunk, không embed lại khi nội dung không đổi.
-- [ ] Nội dung đổi không trộn chunk cũ/mới; checksum sai và file tải lỗi không công bố index hỏng.
-- [ ] Delete lặp, delete khi row SQL đã xoá mềm, delete trong lúc ingest và upsert cũ tới sau delete đều có hành vi được quy định.
+## 10. Nguồn đối chiếu
 
-### Quyền
-
-- [ ] Whitelist A không trả B; whitelist rỗng không trả tài liệu kho BE.
-- [ ] Cùng doc ID khác tenant không truy cập chéo.
-- [ ] Tool đọc trực tiếp, metadata, chunk kề và mở rộng parent không vượt whitelist.
-- [ ] Model tự truyền danh sách rộng hơn vẫn bị giới hạn.
-- [ ] Đổi quyền và gửi whitelist mới có hiệu lực mà không cập nhật Qdrant.
-- [ ] Kho luật không bị lẫn vào kho BE; history/cache tuân theo chính sách thu hồi quyền đã chốt.
-
-### PostgreSQL
-
-- [ ] JOIN/CTE/subquery/lookup đều áp tenant đúng; câu hỏi yêu cầu tenant khác không đổi được phạm vi.
-- [ ] Cột nhạy cảm bị chặn cả qua alias, wildcard và truy vấn lồng nhau.
-- [ ] DML/DDL/multiple statements bị chặn; transaction READ ONLY và timeout có hiệu lực.
-- [ ] Dữ liệu rỗng, lỗi và bị cắt được phân biệt; số liệu tổng hợp có phạm vi rõ.
-
-### Báo cáo
-
-- [ ] Chỉ file đủ dữ liệu: không cần ép gọi DB/kho.
-- [ ] Không file: dùng kho/DB theo yêu cầu và quyền.
-- [ ] Nhiều nguồn: không cộng trùng; nêu chênh lệch kỳ/đơn vị/phạm vi.
-- [ ] Top-k chunk không được trình bày như thống kê toàn bộ kho.
-- [ ] Final answer và DOCX cùng số liệu, nguồn truy ngược được.
-- [ ] Task có tiến độ, lỗi rõ; BE nhận/tải được DOCX thực tế.
-
-File test đề xuất: `test_knowledge_events.py`, `test_knowledge_sync.py`, `test_retrieval_scope.py`, `test_postgres_policy.py`, `test_report_research.py`, `test_report_delivery.py`; cập nhật test hiện có cho mapping/contract/ingest/report/toolloop. Không chỉ sửa mock để test pass; cần integration test với PostgreSQL/Qdrant/MinIO thử nghiệm khi có môi trường.
-
-## 12. Các câu hỏi còn cần BE xác nhận
-
-1. Phương án AI đề xuất ở mục 15: JSON object_key, HTTP 202 và polling theo job_id. Cần BE xác nhận contract chi tiết và lịch chuyển caller multipart cũ. Payload chưa có LifecycleStatus/ApprovalStatus: BE bảo đảm chỉ gửi Effective hay AI đọc lại DB?
-2. Tài liệu Effective chuyển về Draft/thu hồi duyệt có gửi delete không, reason nào? Kho cá nhân/nhóm upload xong có luôn Effective không?
-3. Đã chốt bản mới có doc_id mới và delete bản cũ. Còn cần event_id/revision cho sửa metadata cùng doc_id, thứ tự upsert/delete và cách retry. Reason/time của DELETE đặt ở đâu, timezone nào?
-4. Có API replay/đối soát sự kiện không? Bootstrap theo tenant phân trang thế nào?
-5. RAG dùng filters.doc_ids không rỗng; báo cáo dùng doc_ids cấp cao nhất, file-only có thể thiếu. Cần chốt mã lỗi thiếu/rỗng, giới hạn danh sách và cách xử lý xung đột nếu caller gửi cả hai vị trí.
-6. User/tenant header và body phải đối chiếu thế nào? Tenant theo header bắt buộc hay còn suy từ user như tài liệu API cũ? Dữ liệu host NULL xử lý thế nào? Chat gửi role hay roles, dạng gì (báo cáo đã có ví dụ roles mảng)?
-7. Schema metadata chi tiết: kiểu ID, checksum, ngày giờ, mã phân loại, field bắt buộc/null. Với file đính kèm, báo cáo nhận file_id/file_ids ở trường nào, có hỗ trợ nhiều file không?
-8. Account DB đã kết nối được; còn cần allowlist bảng/cột, PII, timeout, bảng không TenantId, phiên bản PostgreSQL đích và kế hoạch TLS.
-9. X-Erp-Task-Id đã chốt; còn API cập nhật tiến độ/lỗi/trạng thái và bên ghi task, summary, index status, phiên bản kết quả, nguồn. Account DB chỉ đọc không ghi được các bảng này.
-10. BE đã có cơ chế kéo DOCX từ /api/.../download/; còn cần response field chính thức, retention, xác thực tải và trạng thái đã nhận. Polling/callback cho job nền và SSE sự kiện ra sao?
-11. Quyền thu hồi trong job đang chạy/history/câu trả lời đã lưu áp dụng tới đâu? Có xin lại whitelist trước bàn giao không?
-12. Kho pháp luật tách khỏi kho BE; nguồn này có được dùng tự động trong báo cáo hay cần quyền/cờ riêng? Quy tắc ưu tiên DB so với tài liệu đã ký là gì?
-
-## 13. Thứ tự triển khai và bàn giao
-
-### Giai đoạn 1 — Contract và nền tảng
-
-Chốt các câu hỏi chặn triển khai; nhận account read-only và danh sách policy; cố định payload/header/ID/tenant. Xác định bản code/dịch vụ server đích và cấu hình collection.
-
-### Giai đoạn 2 — Kho BE và hàng rào quyền
-
-Tạo collection riêng, chuẩn hoá metadata, whitelist bắt buộc dùng chung. Thêm upsert/delete, bootstrap và đối soát. Chạy test tenant/rỗng/xoá/đảo sự kiện trước khi đưa vào hỏi đáp.
-
-### Giai đoạn 3 — PostgreSQL
-
-Chuyển dialect/driver/discovery/policy; kiểm READ ONLY, tenant, PII, timeout bằng môi trường thử nghiệm. Tách các đường ghi nghiệp vụ hiện có khỏi account chỉ đọc.
-
-### Giai đoạn 4 — Tổng hợp nhiều nguồn
-
-Thêm file đính kèm, planner chọn nguồn và evidence có cấu trúc; tính toán có nguồn, kiểm nội dung và dựng DOCX từ final answer.
-
-### Giai đoạn 5 — Tác vụ và triển khai
-
-Hoàn thiện tiến độ/kết quả BE, retry và đường download DOCX tương thích client BE. Bootstrap dữ liệu thử, nghiệm thu end-to-end, chuyển cấu hình có rollback. Chỉ dọn luồng ACL/collection cũ sau khi không còn phụ thuộc.
-
-Đầu ra bàn giao: contract API có ví dụ, file cấu hình mẫu không chứa secret, hướng dẫn bootstrap/đối soát, ma trận test, danh sách thay đổi code, hướng dẫn vận hành và rollback. Không kèm khoá truy cập hoặc mật khẩu thực tế.
-
-## 14. Đối chiếu API BE đang gọi và thay đổi tương thích
-
-Nguồn: [Danh_sach_API_BE_goi_AI.md](Danh_sach_API_BE_goi_AI.md) và các ảnh trao đổi BE được cung cấp trong hội thoại. Danh sách API phản ánh caller hiện tại; media type/object_key và schema tổng hợp mới phải được cập nhật trong OpenAPI sau khi triển khai, không coi đã hỗ trợ chỉ vì giữ nguyên URL.
-
-| Endpoint hiện có | Việc triển khai / tương thích |
-|---|---|
-| `POST /api/documents/upload` | Giữ URL. Thêm upsert theo object_key + metadata, AI tải MinIO. Nạp dùng quyền chức năng `Ai.ReportSummary.Create`, BE cấp cho quản lý kho. Rà soát dependency hiện tại ở code AI cho khớp; không nhầm quyền chức năng nạp với ACL đọc. |
-| `DELETE /api/documents/{doc_id}` | Giữ URL. Nhận ID sql, tenant/user và reason/time theo contract mới. Chỉ gỡ index phía AI, không tự xoá bản ghi/file BE. |
-| `POST /api/chat/qa`, `/api/chat/qa/stream` | Giữ whitelist ở filters.doc_ids, citation và SSE. Chỉ tìm trong danh sách BE gửi; chọn tài liệu cụ thể thì không mở rộng ra kho khác. |
-| `POST /api/chat/search`, `/api/documents/search` | Áp cùng phạm vi tenant/whitelist. Giữ giới hạn hiện BE mô tả: top_n/limit không quá 50. |
-| `POST /api/agent/chat`, `/api/agent/chat/stream` | Chuẩn hoá doc_ids và giới hạn mọi tool. Đường dự phòng từ ReportSummaryAppService không được bỏ whitelist hoặc trả kết quả khác contract. |
-| `POST /api/agent/upload` | Giữ multipart, ingest=false và trả file_id. File tạm không tự trở thành tài liệu kho. |
-| `POST /api/reports/aggregate` | Mở rộng schema theo JSON request/user_id/tenant_id/roles/doc_ids, thêm file theo trường đã chốt; tự chọn nguồn và trả DOCX + provenance; nhận X-Erp-Task-Id. |
-| `GET /api/reports/download/{name}` | Trả file cho BE kéo qua DownloadAsync, có xác thực/phạm vi; đường dẫn tương đối /api/.../download/ được client chấp nhận. |
-| `POST /api/chat/conversations`, `DELETE /api/chat/history/{conversation_id}` | Giữ ownership hội thoại; rà soát nội dung history khi đổi/thu hồi quyền. |
-| `/api/admin/*`, `/health` | Giữ quản trị model/Agent và health; không trộn X-Api-Key quản trị với X-Access-Token nghiệp vụ. |
-| API soát/tóm tắt/mindmap/slide/mẫu hiện có | Giữ hoạt động; kiểm tra caller chung khi đổi repository, dialect, ID và routing collection. Không đổi toàn bộ API ngoài phạm vi mà thiếu kiểm thử hồi quy. |
-
-### Việc tồn từ phía BE cần đưa vào backlog
-
-- [ ] `/api/reports/aggregate` đang báo chưa được cấp bảng/cột ERP: sửa theo policy PostgreSQL đã chốt; không chữa bằng mở tất cả bảng/cột hoặc tắt tenant filter.
-- [ ] `/api/presentations/create` nguồn CSDL từng trả 502: kiểm thử hồi quy sau khi chuyển DB/policy, xác minh lỗi còn tái hiện trước khi sửa.
-- [ ] Chat QA/agent từng lẫn suy nghĩ của Qwen và model cấu hình sai: tách reasoning khỏi final answer/SSE/DOCX; đồng bộ model Agent BE với model thực sự phục vụ. Server đã thử model Qwen3.6 thành công không chứng minh cấu hình mọi Agent đã đồng bộ.
-- [ ] Quyền nạp `Ai.ReportSummary.Create`: kiểm tra code endpoint thực tế và cấu hình role BE cùng lúc; không chỉ thay tài liệu.
-- [ ] Gợi ý metadata UC14 chưa có API, BE đang giả lập: backlog riêng, không coi là điều kiện để ingest/RAG/tổng hợp mới chạy được trừ khi hai bên thay đổi phạm vi.
-
-### Kiểm thử contract bổ sung theo trao đổi mới
-
-- [ ] Gửi đúng JSON mẫu tổng hợp tại mục 8: trường roles/doc_ids không bị Pydantic âm thầm bỏ qua, tool chỉ thấy tài liệu được cấp.
-- [ ] RAG và tổng hợp truy cập cùng tài liệu/chunk trên cùng collection BE; upsert/delete một lần có hiệu lực ở cả hai tính năng.
-- [ ] Bản mới doc_id B và delete Expired doc_id A: chỉ gỡ A; AI không xử lý ReplacedByDocId và không tự gộp/xoá theo version_group_id.
-- [ ] Giữ tương thích caller cũ hoặc triển khai hai bên có phối hợp khi đổi upload từ file sang object_key; không đoán media type mới.
-- [ ] RAG whitelist rỗng bị chặn/validation theo contract; file-only thiếu doc_ids không được search toàn kho.
-- [ ] Trả download_url đúng mẫu client BE chấp nhận, BE tải được DOCX; không trả chỉ đường dẫn local hoặc URI MinIO.
-
-### Những đề xuất cũ được thay thế
-
-- Không tạo public endpoint sự kiện mới: dùng POST upload và DELETE document hiện có.
-- Không xây collection kho riêng cho tổng hợp: dùng chung collection kho BE với RAG. Chỉ mục file đính kèm tạm nếu có vẫn là dữ liệu tạm, không phải kho lâu dài thứ hai.
-- Không yêu cầu AI quản lý chuỗi phiên bản nghiệp vụ; chỉ lưu metadata tham chiếu và xử lý sự kiện theo doc_id.
-- Không còn câu hỏi lựa chọn push DOCX hay pull ở mức kiến trúc mặc định: giữ BE pull theo DownloadAsync đang có; chỉ thay nếu BE yêu cầu mới.
-- Không cần xin lại account DB: đã nhận và thử kết nối thành công; còn triển khai driver/policy và làm rõ quyền thực tế, TLS, phiên bản.
-
-## 15. Bổ sung sau khi trả lời bốn câu hỏi BE
-
-Phần này ghi phương án phía AI đã soạn để trao đổi với BE. Người dùng đã đồng ý hướng dùng ID tài liệu BE trực tiếp. Chưa có bằng chứng BE đã xác nhận toàn bộ schema/job API; các endpoint bổ sung chưa được triển khai. Khi có khác biệt về lựa chọn thiết kế với các mục trước, dùng phương án mới tại đây; những chi tiết chưa chốt vẫn cần xác nhận.
-
-### 15.1. Upsert JSON và file đính kèm multipart
-
-- Giữ `POST /api/documents/upload`, bổ sung luồng **JSON** gồm object_key, bucket và metadata đã thống nhất. AI tải file MinIO; không gửi bytes file trong luồng này.
-- Đề xuất thêm event_id và revision tăng theo từng tài liệu để chống trùng/đảo thứ tự; BE và AI cần thống nhất bên sinh, tính đơn điệu và quy tắc retry.
-- Giữ `DELETE /api/documents/{doc_id}`; đề xuất JSON body chứa event_id, revision, reason và thời điểm. BE trước đó dùng tên `time`, ví dụ AI từng đề xuất `occurred_at`: phải chốt một tên chính thức trước triển khai, không coi hai trường tự tương đương.
-- `/api/agent/upload` vẫn multipart với **ingest=false** cho tệp đính kèm tạm: multipart truyền bytes, ingest=false tắt tự nạp kho. Đây là hai quyết định độc lập.
-- Code hiện tại: documents/upload bắt buộc file multipart và ingest đồng bộ; agent/upload lưu file trả file_id, mặc định ingest=true và có thể ingest nền. Vì vậy BE cần gửi rõ ingest=false cho file tạm; JSON object_key là thay đổi cần làm, chưa có sẵn.
-- Nếu muốn tệp đính kèm cũng dùng tham chiếu MinIO thay bytes, thiết kế thêm contract riêng; không âm thầm đổi đường agent/upload đang được BE dùng.
-- BE quyết định kho, thư mục, bucket/object_key của tài liệu lâu dài. AI đọc đúng tham chiếu BE cấp, không tự chọn partition hoặc đường lưu file gốc.
-- Dev/test tiếp tục với endpoint **s3.tpvtech.vn** theo chỉ đạo mới; chốt HTTPS/cổng, credentials và bucket của môi trường này trước khi thử. Không mặc định dùng credentials của 192.168.1.170. Endpoint 192.168.1.170:9000 đã thử từ server AI và bị TCP/HTTP timeout; chưa xác thực được bucket/key ở endpoint đó.
-
-### 15.2. Lập chỉ mục bất đồng bộ
-
-Đề xuất trả HTTP 202 sau khi đã nhận và lưu công việc đủ bền vững để xử lý:
-
-```json
-{
-  "job_id": "<job-id>",
-  "doc_id": "sql:17",
-  "status": "queued"
-}
-```
-
-BE polling **`GET /api/documents/jobs/{job_id}`** (endpoint mới đề xuất). Trạng thái gồm queued, processing, indexed, deleted, failed; indexed trả chunk_count, failed trả error_code/message. Delete cũng có job nếu xử lý nền. BE ghi IndexStatus từ kết quả, AI không ghi DB BE bằng account read-only.
-
-- [ ] Thiết kế nơi lưu job, quyền đọc job theo tenant/user hoặc tài khoản dịch vụ và thời hạn giữ kết quả.
-- [ ] Giữ cùng job/kết quả khi nhận event_id trùng, không enqueue vô hạn.
-- [ ] Xác định status code, response schema, polling interval và retry khi BE mất kết nối.
-- [ ] Tách job ingest khỏi X-Erp-Task-Id của workflow báo cáo; không mặc định hai ID là một.
-- [ ] Kiểm tra thứ tự route jobs trước route động `/{doc_id}` để tránh xung đột đường dẫn.
-
-### 15.3. ID BE làm định danh chính, bỏ phụ thuộc AiServerDocId
-
-Hiện tại luồng SQL mapping dùng `sql:{Id}` để đọc bản ghi, lấy mã nội bộ từ AiServerDocId rồi tìm chunk. AI còn có các bước ghi mã/trạng thái vào bảng tài liệu. Account read-only không thực hiện được các bước ghi này.
-
-Thiết kế mới:
-
-```text
-BE: AI_KnowledgeDocuments.Id = 17, TenantId = 2
-API: doc_id = "sql:17", tenant_id = 2
-Qdrant payload mỗi chunk: erp_doc_id = 17, tenant_id = 2
-```
-
-- Ingest, whitelist, trích dẫn và delete đều trao đổi bằng `sql:{Id}`; AI parse ID để xây filter có tenant.
-- ID point/chunk Qdrant vẫn phải duy nhất, có thể sinh từ tenant + ID tài liệu + thế hệ index + chunk index. Không dùng một point ID sql:17 cho mọi chunk.
-- BE không cần lưu mã băm/ID point nội bộ để truy hồi được. Không yêu cầu ghi/cập nhật AiServerDocId trong luồng mới.
-- ID nội bộ nếu trả ra chỉ phục vụ chẩn đoán, không phải điều kiện để BE sử dụng ingest/search/delete.
-- Mỗi phiên bản nghiệp vụ mới có doc_id riêng. BE gửi delete tài liệu cũ; AI không tự sửa quan hệ version hoặc ReplacedByDocId.
-
-Checklist chuyển đổi dữ liệu và code:
-
-1. Rà soát caller của resolve_ids, public_ids, scoped_id, document_ids và mọi nơi phụ thuộc AiServerDocId trong repository, ingestion, retrieval, metadata, trích dẫn, delete và cache.
-2. Đối soát mapping cũ khi còn đọc được AiServerDocId để bổ sung erp_doc_id/tenant_id và metadata chuẩn vào chunk, hoặc ingest lại vào collection kho BE mới. Không cần tính lại embedding nếu chỉ bổ sung payload và giữ collection/model tương thích.
-3. Mapping thiếu/trùng phải được thống kê, không tự gán một mã băm cho nhiều tài liệu/tenant. Không áp backfill kho BE vào kho pháp luật.
-4. Đảm bảo tài liệu mới không có AiServerDocId vẫn ingest, search, trích dẫn và delete được chỉ bằng ID BE.
-5. Kiểm thử whitelist rỗng, tenant khác, tài liệu cũ/mới và xoá sau khi BE đã soft-delete row.
-6. Phối hợp lịch chuyển BE/AI, backup và rollback trước khi bỏ đường mapping cũ.
-7. Chỉ chuyển toàn hệ thống sang account read-only sau khi xử lý thêm các đường ghi task, output version, summary và index status. Bỏ ghi AiServerDocId chưa đủ để tất cả workflow chạy bằng account read-only.
-
-Không bắt buộc xoá cột AiServerDocId khỏi schema BE; chỉ ngừng phụ thuộc và ngừng ghi trong luồng mới.
-
-### 15.4. Quyền gỡ chỉ mục
-
-Đề xuất đổi dependency DELETE từ Admin-only sang cùng quyền nạp **Ai.ReportSummary.Create**. BE kiểm quyền người thao tác với tài liệu trước khi phát sự kiện; AI kiểm xác thực dịch vụ, quyền chức năng và tenant, không tự tính lại ACL kho.
-
-- [ ] Quản lý dữ liệu/chủ kho cá nhân phải được BE cấp quyền chức năng phù hợp; có tên vai trò hoặc sở hữu kho không tự động cấp quyền gọi API.
-- [ ] Sự kiện hết hiệu lực tự động dùng danh tính dịch vụ được cấp quyền, không giả danh user bất kỳ.
-- [ ] Tách quyền gỡ chỉ mục khỏi quyền xoá file MinIO/bản ghi BE; API AI chỉ gỡ dữ liệu dẫn xuất.
-- [ ] Test delete hợp lệ không cần Admin, request thiếu quyền bị chặn và không thể xoá chéo tenant.
-
-## 16. Triển khai Module A tại local
-
-Đã thêm biên contract HTTP và ngữ cảnh request trong code local (chưa deploy lên server):
-
-- API nghiệp vụ `/api/*` yêu cầu X-Access-Token hợp lệ, X-User-Id số nguyên dương và X-Tenant-Id số nguyên không âm. Không fallback tenant từ `.env` khi gọi API BE. `/api/admin/*` tiếp tục dùng X-Api-Key; health ngoài `/api/` không đổi. Các header đã được khai báo trong OpenAPI của router nghiệp vụ.
-- Thiếu/sai token trả 401; token nghiệp vụ chưa cấu hình trả 503. Thiếu/sai định dạng danh tính, task ID hoặc whitelist trả 422. Body user khác header trả 403 PARTITION_DENIED; body tenant khác header trả 403 TENANT_MISMATCH. Lỗi giữ envelope/requestId hiện có.
-- `user_id`, `tenant_id`, `roles` được nhận trong schema chat/agent/tổng hợp. Nếu gửi user/tenant trong body phải khớp header; roles chỉ được giữ làm ngữ cảnh, không cấp quyền. Quyền chức năng vẫn qua cơ chế account đã xác minh hiện có; chuyển DB/ACL là phần việc tiếp theo.
-- Chuẩn hoá doc_ids dạng sql:{Id}, bỏ phần tử trùng; nhận filters.doc_ids và doc_ids cấp cao nhất. Nếu đồng thời gửi hai nơi với tập ID khác nhau thì từ chối 422, không tự chọn một danh sách.
-- RAG QA/QA stream/chat search/document search yêu cầu whitelist không rỗng. Agent/tổng hợp thiếu whitelist có phạm vi kho đóng (vẫn có thể xử lý file/nguồn khác được phép). Không diễn giải danh sách rỗng thành toàn kho.
-- Ngữ cảnh quyền bất biến được giữ trong ContextVar, cách ly request đồng thời/SSE và reset khi kết thúc. Lớp restrict dùng chung thêm AND tenant + whitelist để tool không mở rộng phạm vi trong giai đoạn chuyển tiếp. Cơ chế mapping AiServerDocId/SQL ACL cũ vẫn còn và có thể thu hẹp thêm; chưa thay thế Module B/C hoặc hoàn tất migration collection.
-- AggregateRequest nhận thêm doc_ids, file_id, history; API chuyển tiếp vào workflow/state cùng user/tenant/roles từ ngữ cảnh đã xác thực. Đây là chuẩn bị đầu vào; chưa có pipeline tự đọc file/chọn nhiều nguồn của Module E.
-- Hàng đợi hiện có lưu snapshot đã xác thực trong metadata nội bộ của task, không lưu token, và phục hồi khi worker chạy. Worker kiểm khớp user/tenant với chủ task; task cũ thiếu snapshot không được tự mở kho. Retry giữ snapshot cũ, không mở rộng theo người retry. Chính sách xin lại whitelist khi thu hồi quyền trong job vẫn cần BE chốt.
-
-File chính mới: `backend/app/core/request_context.py`. Test contract mới: `backend/tests/test_integration_contract.py`.
-
-Chạy test tại thư mục backend bằng môi trường có dependencies dev:
-
-```bash
-AI_DATABASE_URL='' ERP_DATABASE_URL='' QDRANT_URL='http://127.0.0.1:1' QDRANT_API_KEY='' python -m pytest tests/test_integration_contract.py tests/test_admin_integration.py tests/test_identity.py tests/test_be_contract.py tests/test_uc37.py tests/test_toolloop.py -q
-```
-
-Không có thay đổi `.env`, credentials, driver PostgreSQL, endpoint ingest JSON/job mới hoặc triển khai server trong phạm vi Module A. MinIO s3.tpvtech.vn chưa được kiểm tra kết nối ở lượt triển khai Module A.
-
-Kết quả kiểm thử local Module A: **209 passed** trên 11 file test (contract mới, admin integration, identity, BE contract, UC37, toolloop, upload kho, Presenton proxy, OCR, mindmap, giao việc). Có 11 cảnh báo thư viện/deprecation/local Qdrant; không có test failed. Đây là kiểm thử với mock/SQLite/Qdrant local, không phải nghiệm thu với BE, PostgreSQL hoặc MinIO thật. Test chạy trong virtualenv tạm `/tmp/tpv-module-a-venv`, DB URL được vô hiệu hoá và Qdrant trỏ loopback để không dùng dịch vụ thật.
+- [Danh sách API BE đang gọi](Danh_sach_API_BE_goi_AI.md): phản ánh caller BE, có thể chứa hành vi cũ cần chuyển theo contract ở từng module.
+- [Mô tả CSDL AI/Dms](../../Mo_ta_CSDL_AI_Dms.md): cập nhật 07/12/2026; cần kiểm lại các khác biệt môi trường thật đã ghi ở mục 9.
+- Các payload và trao đổi BE trong hội thoại: Effective-only, sự kiện MinIO, whitelist, phiên bản doc_id mới, kho RAG/báo cáo dùng chung, câu hỏi contract upsert/delete/job và quyền gỡ.
+- Code nền rà soát ở `5d3a964`; Module A local ở `869104f`. Trạng thái module phản ánh code đã kiểm tra, không coi phương án trao đổi là tính năng đã hoàn thành.

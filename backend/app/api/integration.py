@@ -1,6 +1,7 @@
 """Biên API tích hợp: request ID, snapshot Agent và lỗi JSON/SSE thống nhất."""
 import json
 import logging
+from email.message import Message
 import secrets
 import uuid
 
@@ -121,7 +122,12 @@ class IntegrationMiddleware:
             # Đọc JSON để giữ bộ lọc cho mọi nhánh con của request; multipart không bị đụng tới.
             replay = receive
             data = None
-            if "application/json" in headers.get("content-type", ""):
+            content_type = Message()
+            content_type["content-type"] = headers.get("content-type", "application/json")
+            is_json = (content_type.get_content_maintype() == "application" and
+                       (content_type.get_content_subtype() == "json" or
+                        content_type.get_content_subtype().endswith("+json")))
+            if is_json:
                 chunks = []
                 while True:
                     message = await receive()
@@ -152,6 +158,10 @@ class IntegrationMiddleware:
                         data.setdefault("filters", {})["doc_ids"] = list(context.doc_ids)
                     elif path in {"/api/agent/chat", "/api/agent/chat/stream", "/api/reports/aggregate"}:
                         data["doc_ids"] = list(context.doc_ids)
+                    elif path == "/api/tasks" and isinstance(data.get("parameters"), dict):
+                        # Schema validation must not drop the nested whitelist alias.
+                        if data.get("kind") in {"Aggregate", "Draft", "Slide"}:
+                            data["parameters"]["doc_ids"] = list(context.doc_ids)
                     raw = json.dumps(data, ensure_ascii=False).encode()
                     scope = {**scope, "headers": [(k, v) for k, v in scope["headers"] if k.lower() != b"content-length"]}
                     scope["headers"].append((b"content-length", str(len(raw)).encode()))
