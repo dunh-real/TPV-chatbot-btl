@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.core.request_context import BEIdentity
+
 from pydantic import BaseModel, Field
 
 from app.schemas.chat import CitationModel
 from app.schemas.common import ReferenceModel
 
 
-class AgentRequest(BaseModel):
+class AgentRequest(BEIdentity):
     model: str | None = Field(default=None, max_length=200, description="Mã model từ GET /api/agent/models; bỏ trống dùng cấu hình Agent")
     request: str = Field(min_length=1, max_length=4000,
                          description="Yêu cầu bằng tiếng Việt, không cần nêu workflow")
@@ -26,7 +28,7 @@ class AgentRequest(BaseModel):
     # bằng `MatchAny`, nên cho chọn nhiều là việc của giao diện, backend không đổi.
     doc_ids: list[str] = Field(
         default_factory=list,
-        description="Giới hạn tra cứu trong các doc_id này; bỏ trống = toàn kho",
+        description="Whitelist BE cấp; bỏ trống hoặc rỗng không cấp quyền đọc kho BE",
     )
     sources: list[str] = Field(
         default_factory=list,

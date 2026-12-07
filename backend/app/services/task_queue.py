@@ -12,6 +12,8 @@ from fastapi import HTTPException
 from sqlalchemy import case, func, insert, select, update
 
 from app.core.config import get_settings
+from app.core import runtime
+from app.core.request_context import RequestContext, activate_context
 from app.core.context import Principal, use_principal
 from app.db import ai_session
 from app.db.ai_repository import dumps, now, lease_now
@@ -70,6 +72,9 @@ async def submit(repo, kind, parameters, notify=False, retry_of=None):
         if await repo.number_exists(number):
             raise DocumentNumberConflict("Số văn bản đã có trong sổ MSSQL")
     params["_uc37"] = {"managed": True, "origin": "queued"}
+    context = runtime.be_request.get()
+    if context:
+        params["_uc37"]["request_context"] = context.model_dump(mode="json")
     return await repo.add("Tasks", UserId=repo.user_id, TaskType=kind, AgentCode=tasks.OPERATIONS[kind],
         Status="Queued", ProgressPercentage=0, InputJson=dumps(params), NotifyOnFinish=notify, RetryOfTaskId=retry_of)
 
@@ -93,7 +98,11 @@ async def retry(repo, task_id):
         args["source_url"], args["source_name"] = await source_file(args["file_id"])
         args.pop("file_id", None)
     # Không nhận code/path thực thi mới từ client; dùng operation đã được backend cho phép.
+    previous_context = args.get("_uc37", {}).get("request_context")
     args["_uc37"] = {"managed": True, "origin": "queued"}
+    # Retry preserves the old snapshot; it never widens to the retrier's other documents.
+    if previous_context:
+        args["_uc37"]["request_context"] = previous_context
     number = " ".join(str((args.get("inputs") or {}).get("so_ky_hieu") or "").split())
     if number:
         from app.db.ai_session import DocumentNumberConflict
@@ -173,7 +182,15 @@ async def execute(row):
         if fn is None:
             raise ValueError("Operation không nằm trong danh sách cho phép")
         args = tasks.payload(row)
-        args.pop("_uc37", None)
+        meta = args.pop("_uc37", {})
+        saved = meta.get("request_context")
+        context = RequestContext.model_validate(saved) if saved else RequestContext(
+            user_id=access.user_id, tenant_id=row["TenantId"])
+        if context.tenant_id != row["TenantId"] or context.user_id != row["UserId"]:
+            raise PermissionError("Ngữ cảnh tác vụ không khớp chủ sở hữu")
+        context = context.model_copy(update={"task_id": row["Id"]})
+        for key in ("user_id", "tenant_id", "roles"):
+            args.pop(key, None)
         source = args.pop("source_url", None)
         filename = args.pop("source_name", None) or args.get("file_name") or "source.docx"
         args.pop("file_path", None)
@@ -191,9 +208,12 @@ async def execute(row):
                 else:
                     args["file_id"] = str(path.resolve())
             token = ai_session.execution_task.set(row)
+            external_token = ai_session.erp_task_id.set(None)
             try:
-                await fn(**args)
+                with activate_context(context):
+                    await fn(**args)
             finally:
+                ai_session.erp_task_id.reset(external_token)
                 ai_session.execution_task.reset(token)
 
 

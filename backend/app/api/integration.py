@@ -5,11 +5,22 @@ import secrets
 import uuid
 
 from starlette.responses import JSONResponse
+from fastapi import Header
 
 from app.core import runtime
 from app.core.config import get_settings
+from app.core.request_context import activate_context, build_context
 from app.services.agent_config import activate, load
 from app.services.integration_errors import IntegrationError, classify, envelope
+
+
+async def be_headers(
+    x_access_token: str = Header(..., description="Shared token BE gọi API nghiệp vụ"),
+    x_user_id: str = Header(..., description="ID người thao tác, số nguyên dương"),
+    x_tenant_id: str = Header(..., description="Tenant bắt buộc, số nguyên không âm"),
+    x_erp_task_id: str | None = Header(default=None, description="ID tác vụ BE, số nguyên dương nếu có"),
+):
+    """Publish transport headers in OpenAPI; middleware authenticates before dependencies."""
 
 
 def route_agent(path):
@@ -40,7 +51,8 @@ class IntegrationMiddleware:
         rid = supplied or str(uuid.uuid4())
         token = runtime.request_id.set(rid)
         error_token = runtime.last_error.set(None)
-        filter_token = None
+        filter_token = runtime.metadata_filters.set(None)
+        context_token = runtime.be_request.set(None)
         started, pending, body, event_stream = False, None, bytearray(), False
         path = scope.get("path", "")
         async def emit(message):
@@ -108,6 +120,7 @@ class IntegrationMiddleware:
                     raise IntegrationError("UNAUTHORIZED", "Thiếu hoặc sai X-Access-Token", 401)
             # Đọc JSON để giữ bộ lọc cho mọi nhánh con của request; multipart không bị đụng tới.
             replay = receive
+            data = None
             if "application/json" in headers.get("content-type", ""):
                 chunks = []
                 while True:
@@ -120,8 +133,6 @@ class IntegrationMiddleware:
                 raw = b"".join(chunks)
                 try:
                     data = json.loads(raw)
-                    filters = data.get("filters") if isinstance(data, dict) else None
-                    filter_token = runtime.metadata_filters.set(filters if isinstance(filters, dict) else None)
                 except ValueError:
                     pass  # FastAPI sẽ trả lỗi validation có cấu trúc.
                 delivered = False
@@ -131,9 +142,23 @@ class IntegrationMiddleware:
                         delivered = True
                         return {"type": "http.request", "body": raw, "more_body": False}
                     return await receive()
-            code = route_agent(path)
-            async with activate(load(code) if code else None):
-                await self.app(scope, replay, emit)
+            context = None
+            filters = data.get("filters") if isinstance(data, dict) else None
+            if path.startswith("/api/") and not path.startswith("/api/admin/"):
+                context = build_context(headers, data, path, rid)
+                # All existing handlers receive the canonical whitelist, including aliases.
+                if isinstance(data, dict):
+                    if path in {"/api/chat/qa", "/api/chat/qa/stream", "/api/chat/search", "/api/documents/search"}:
+                        data.setdefault("filters", {})["doc_ids"] = list(context.doc_ids)
+                    elif path in {"/api/agent/chat", "/api/agent/chat/stream", "/api/reports/aggregate"}:
+                        data["doc_ids"] = list(context.doc_ids)
+                    raw = json.dumps(data, ensure_ascii=False).encode()
+                    scope = {**scope, "headers": [(k, v) for k, v in scope["headers"] if k.lower() != b"content-length"]}
+                    scope["headers"].append((b"content-length", str(len(raw)).encode()))
+            with activate_context(context, filters):
+                code = route_agent(path)
+                async with activate(load(code) if code else None):
+                    await self.app(scope, replay, emit)
         except Exception as exc:
             error = classify(exc)
             logging.getLogger(__name__).warning("requestId=%s code=%s path=%s", rid, error.code, path)
@@ -145,7 +170,7 @@ class IntegrationMiddleware:
                 await send({"type": "http.response.body", "body": ("event: error\ndata: " +
                     json.dumps(envelope(error, rid), ensure_ascii=False) + "\n\n").encode(), "more_body": False})
         finally:
-            if filter_token is not None:
-                runtime.metadata_filters.reset(filter_token)
+            runtime.be_request.reset(context_token)
+            runtime.metadata_filters.reset(filter_token)
             runtime.request_id.reset(token)
             runtime.last_error.reset(error_token)

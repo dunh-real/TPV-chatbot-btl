@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from app.core.request_context import BEIdentity
+
 from pydantic import BaseModel, Field
 
 
@@ -36,7 +38,7 @@ class ChatHistoryMessage(BaseModel):
     content: str = Field(min_length=1)
 
 
-class ChatRequest(BaseModel):
+class ChatRequest(BEIdentity):
     history: list[ChatHistoryMessage] | None = Field(default=None,
         description="Lịch sử BE gửi theo thứ tự cũ đến mới, không chứa câu hỏi hiện tại")
     question: str = Field(min_length=1, max_length=4000)
@@ -58,7 +60,7 @@ class ChatResponse(BaseModel):
     trace: dict[str, Any] | None = None
 
 
-class SearchRequest(BaseModel):
+class SearchRequest(BEIdentity):
     """Chỉ chạy phần truy hồi - dùng để kiểm tra chất lượng hybrid + RRF."""
 
     query: str = Field(min_length=1, max_length=4000)

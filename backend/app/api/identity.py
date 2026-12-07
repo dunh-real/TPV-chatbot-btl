@@ -42,9 +42,16 @@ class IdentityMiddleware:
             await self.app(scope, receive, send)
             return
         try:
-            principal = resolve_principal(headers)
+            from app.core.runtime import be_request
+            from app.core.context import Principal
+            context = be_request.get()
+            principal = (Principal(tenant_id=context.tenant_id, user_id=str(context.user_id), source="be")
+                         if context else resolve_principal(headers))
             if not scope.get("path", "").startswith("/health"):
                 principal = await _kem_quyen(principal)
+            if context and (principal.tenant_id != context.tenant_id or principal.user_id != str(context.user_id)):
+                from app.services.integration_errors import IntegrationError
+                raise IntegrationError("TENANT_MISMATCH", "Danh tính ERP không khớp danh tính BE", 403)
             if headers.get("x-tenant-id") and principal.access is not None and int(headers["x-tenant-id"]) != principal.tenant_id:
                 from app.services.integration_errors import IntegrationError
                 raise IntegrationError("TENANT_MISMATCH", "Tenant trong header không khớp tài khoản ERP", 403)

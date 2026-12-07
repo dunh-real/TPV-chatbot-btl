@@ -70,7 +70,7 @@ async def public_ids(doc_ids):
     return {**{key: key for key in shared}, **result}
 
 
-async def restrict(query_filter=None):
+async def _legacy_restrict(query_filter=None):
     from app.services.vector_metadata import restrict as metadata_filter
     if not enabled():
         return metadata_filter(query_filter)
@@ -94,6 +94,20 @@ async def restrict(query_filter=None):
         models.FieldCondition(key="doc_id", match=models.MatchAny(any=allowed))]))
     return models.Filter(must=[await normalized(query_filter)] if query_filter else None,
                          should=[erp, scope()])
+
+
+async def restrict(query_filter=None):
+    """The authenticated envelope cannot be widened by tools or legacy SQL ACL."""
+    from app.core.runtime import be_request
+    context = be_request.get()
+    if context is None:
+        return await _legacy_restrict(query_filter)
+    # An empty whitelist must stay closed even while the legacy DB is unavailable.
+    restricted = await _legacy_restrict(query_filter) if context.doc_ids else None
+    ids = await resolve_ids(context.doc_ids) if context.doc_ids else []
+    return models.Filter(must=[*([restricted] if restricted is not None else []),
+        models.FieldCondition(key="tenant_id", match=models.MatchValue(value=context.tenant_id)),
+        models.FieldCondition(key="doc_id", match=models.MatchAny(any=ids))])
 
 
 def tracked_ingestion(function):

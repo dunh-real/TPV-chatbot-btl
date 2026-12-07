@@ -117,6 +117,10 @@ def tracked_workflow(kind):
             number = " ".join(str(input_meta.get("so_ky_hieu") or "").split())
             if number:
                 inputs["inputs"] = {**input_meta, "so_ky_hieu": number}
+            from app.core.runtime import be_request
+            context = be_request.get()
+            if context:
+                meta["request_context"] = context.model_dump(mode="json")
             meta.update(managed=True, unreplayable=meta.get("unreplayable", False) or unreplayable)
             if not job:
                 meta.update(origin="inline", lease_token=uuid.uuid4().hex, lease_until=tasks.deadline())

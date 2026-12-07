@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -133,11 +133,11 @@ app = FastAPI(
 app.add_middleware(IdentityMiddleware)
 if settings.trust_identity_headers:
     logger.warning(
-        "Đang tin header X-Tenant-Id/X-User-Id: client tự khai được tenant bất kỳ. "
-        "Đặt TRUST_IDENTITY_HEADERS=false khi giao diện đã có đăng nhập."
+        "Danh tính header ở tuyến di sản ngoài biên BE vẫn đang bật. API /api/* "
+        "yêu cầu shared token và user/tenant; chỉ cấp token này cho dịch vụ BE tin cậy."
     )
 
-from app.api.integration import IntegrationMiddleware
+from app.api.integration import IntegrationMiddleware, be_headers
 app.add_middleware(IntegrationMiddleware)
 
 # Thêm sau cùng = nằm ngoài cùng, nên cả phản hồi lỗi của IdentityMiddleware
@@ -191,17 +191,17 @@ if FRONTEND_DIR.is_dir():
 else:
     logger.warning("Không thấy thư mục giao diện %s - bỏ qua mount /ui", FRONTEND_DIR)
 
-app.include_router(agent.router)
-app.include_router(chat.router)
-app.include_router(documents.router)
-app.include_router(document_routings.router)
-app.include_router(legal.router)
-app.include_router(reports.router)
-app.include_router(presentations.router)
-app.include_router(mindmap.router)
-app.include_router(ocr.router)
+app.include_router(agent.router, dependencies=[Depends(be_headers)])
+app.include_router(chat.router, dependencies=[Depends(be_headers)])
+app.include_router(documents.router, dependencies=[Depends(be_headers)])
+app.include_router(document_routings.router, dependencies=[Depends(be_headers)])
+app.include_router(legal.router, dependencies=[Depends(be_headers)])
+app.include_router(reports.router, dependencies=[Depends(be_headers)])
+app.include_router(presentations.router, dependencies=[Depends(be_headers)])
+app.include_router(mindmap.router, dependencies=[Depends(be_headers)])
+app.include_router(ocr.router, dependencies=[Depends(be_headers)])
 from app.api import tasks as tasks_api
-app.include_router(tasks_api.router)
+app.include_router(tasks_api.router, dependencies=[Depends(be_headers)])
 from app.api import admin
 app.include_router(admin.router)
 

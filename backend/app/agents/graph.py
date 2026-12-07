@@ -456,9 +456,19 @@ async def run_aggregate_workflow(
     request: str,
     inputs: dict[str, Any] | None = None,
     history: list[dict[str, str]] | None = None,
+    doc_ids: list[str] | None = None,
+    file_id: str = "",
 ) -> dict[str, Any]:
+    from app.core.runtime import be_request
+    context = be_request.get()
+    allowed = list(context.doc_ids) if context else list(doc_ids or [])
+    if context and doc_ids is not None:
+        allowed = [key for key in doc_ids if key in context.doc_ids]
     state: AggregateState = {"request": request, "history": history or [],
-                             "inputs": inputs or {}}
+                             "inputs": inputs or {}, "doc_ids": allowed, "file_id": file_id,
+                             "user_id": context.user_id if context else None,
+                             "tenant_id": context.tenant_id if context else None,
+                             "roles": list(context.roles) if context else []}
     result = await get_aggregate_graph().ainvoke(state)
 
     # Biểu đồ là bytes - trả đường dẫn file thay vì nhồi vào JSON response.
@@ -731,7 +741,8 @@ async def draft_branch(state: AgentState, request: str) -> dict[str, Any]:
 
 async def report_branch(state: AgentState, request: str) -> dict[str, Any]:
     result = await run_aggregate_workflow(request, inputs=state.get("inputs", {}),
-                                          history=state.get("history"))
+                                          history=state.get("history"), doc_ids=state.get("doc_ids"),
+                                          file_id=state.get("file_id", ""))
     return {"answer": _summarize_report(result), "result": result,
             "error": result.get("error", "")}
 

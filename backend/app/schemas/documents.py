@@ -5,13 +5,15 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from datetime import datetime
 
+from app.core.request_context import BEIdentity
+
 from pydantic import BaseModel, Field
 
 from app.schemas.common import ReferenceModel
 from app.schemas.chat import RetrievalFilters
 
 
-class DocumentSearchRequest(BaseModel):
+class DocumentSearchRequest(BEIdentity):
     query: str = Field(min_length=1, max_length=4000)
     filters: RetrievalFilters = Field(default_factory=RetrievalFilters)
     limit: int = Field(default=10, ge=1, le=50)

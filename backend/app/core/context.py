@@ -51,14 +51,14 @@ class IdentityError(ValueError):
 class Principal:
     """Ai đang gọi, và được nhìn thấy dữ liệu của thuê bao nào.
 
-    `tenant_id = None` nghĩa là KHÔNG lọc theo tenant, tức cộng gộp số liệu của
-    mọi thuê bao trên cùng máy chủ. Đó gần như luôn là sai với báo cáo của một
-    đơn vị, nên nó chỉ nên xuất hiện khi có người cố ý đặt như vậy.
+    Request tích hợp BE luôn có tenant xác định. None chỉ dành cho ngữ cảnh
+    nội bộ/di sản; tầng truy vấn phải từ chối hoặc xử lý host theo policy riêng,
+    không diễn giải None thành quyền đọc mọi tenant.
     """
 
     tenant_id: int | None = None
     user_id: str | None = None
-    # "token" | "header" | "default" - đi vào log để khi số liệu lệch còn truy được
+    # "be" (shared-token authenticated) | "token" | "header" | "default" - đi vào log để khi số liệu lệch còn truy được
     # request đó đã lấy tenant từ đâu.
     source: str = "default"
     # Quyền đọc từ ERP. `None` nghĩa là CHƯA TRA ĐƯỢC, khác hẳn "tra rồi và rỗng":

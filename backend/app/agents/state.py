@@ -134,6 +134,12 @@ class DraftState(TypedDict, total=False):
 class AggregateState(TypedDict, total=False):
     """Trạng thái của workflow 4: tổng hợp báo cáo."""
 
+    doc_ids: list[str]
+    file_id: str
+    user_id: int | None
+    tenant_id: int | None
+    roles: list[str]
+
     # --- đầu vào ---
     request: str
     template_id: int | None

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from app.core.request_context import BEIdentity
+
 from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.common import ReferenceModel
@@ -137,7 +139,10 @@ class TemplateSummary(BaseModel):
 # --------------------------------------------------------------------------- #
 # Workflow 4: tổng hợp báo cáo
 # --------------------------------------------------------------------------- #
-class AggregateRequest(BaseModel):
+class AggregateRequest(BEIdentity):
+    doc_ids: list[str] = Field(default_factory=list, description="Whitelist tài liệu BE cấp, dạng sql:{Id}")
+    file_id: str = Field(default="", description="Tệp đính kèm từ /api/agent/upload, ingest=false")
+    history: list[dict[str, str]] = Field(default_factory=list)
     request: str = Field(min_length=1, max_length=2000,
                          examples=["Tổng hợp báo cáo nhân sự và trang thiết bị tháng 8"])
     inputs: dict[str, str] = Field(

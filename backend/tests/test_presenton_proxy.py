@@ -17,6 +17,8 @@ from __future__ import annotations
 import httpx
 import pytest
 
+pytestmark = pytest.mark.usefixtures("authorized_account")
+
 from app.api import presenton_proxy
 from app.main import app
 
@@ -47,7 +49,7 @@ def presenton(monkeypatch):
 
 async def _get(path: str) -> httpx.Response:
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"X-Access-Token": "test-business-token"}) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"X-Access-Token": "test-business-token", "X-User-Id": "900000", "X-Tenant-Id": "64"}) as client:
         return await client.get(path)
 
 

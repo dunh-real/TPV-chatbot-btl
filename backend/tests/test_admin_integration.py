@@ -168,9 +168,9 @@ async def test_business_token_separate_from_admin(app, config):
     config.public_access_token = 'business-key'
     r = await call(app, '/api/probe', headers={'X-Api-Key': 'test-shared-key'})
     assert r.status_code == 401
-    r = await call(app, '/api/probe', headers={'X-Access-Token': 'business-key'})
+    r = await call(app, '/api/probe', headers={'X-Access-Token': 'business-key', 'X-User-Id': '11', 'X-Tenant-Id': '2'})
     assert r.status_code == 200
-    r = await call(app, '/api/admin/agents', headers={'X-Access-Token': 'business-key'})
+    r = await call(app, '/api/admin/agents', headers={'X-Access-Token': 'business-key', 'X-User-Id': '11', 'X-Tenant-Id': '2'})
     assert r.status_code == 401
 
 
