@@ -71,7 +71,7 @@ async def preview_template(request: TemplatePreviewRequest):
     result = await draft_from_mapping(request.request, None, None, request.inputs,
         request.nguon, request.source_file_id, request.doc_ids, None, [], template=template,
         period=request.period, content=request.content)
-    if result.get("output_path"):
+    if result.get("output_path") and not result.get("download_url"):
         result["download_url"] = f"/api/reports/download/{quote(Path(result['output_path']).name)}"
     return DraftResponse(**result)
 
@@ -98,7 +98,7 @@ async def draft(request: DraftRequest) -> DraftResponse:
         period=request.period, content=request.content,
     )
 
-    if result.get("output_path"):
+    if result.get("output_path") and not result.get("download_url"):
         result["download_url"] = f"/api/reports/download/{quote(Path(result['output_path']).name)}"
     return DraftResponse(**result)
 
@@ -114,7 +114,7 @@ async def aggregate(request: AggregateRequest) -> AggregateResponse:
     """
     result = await run_aggregate_workflow(request.request, inputs=request.inputs,
         history=request.history, doc_ids=request.doc_ids, file_id=request.file_id)
-    if result.get("output_path"):
+    if result.get("output_path") and not result.get("download_url"):
         result["download_url"] = f"/api/reports/download/{quote(Path(result['output_path']).name)}"
     return AggregateResponse(**result)
 

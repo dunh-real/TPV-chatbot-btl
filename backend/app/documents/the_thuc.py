@@ -61,6 +61,10 @@ async def kiem_so_van_ban(so_ky_hieu: str) -> str:
     """Kiểm tra số đã đăng ký trên MSSQL; không đọc sổ SQLite cũ."""
     if not so_ky_hieu:
         return ""
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        # BE owns the official number/register; AI does not reserve or write it.
+        return ""
     from app.db.ai_session import repository, current_task_id
     async with repository() as repo:
         exists = await repo.number_exists(so_ky_hieu, exclude_task=current_task_id.get())

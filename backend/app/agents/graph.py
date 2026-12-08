@@ -1143,7 +1143,7 @@ def _summarize_draft(result: dict[str, Any]) -> str:
     parts = [f"Đã soạn {result.get('template_name') or 'văn bản'}."]
     if (note := _validation_note(result)):
         parts.append(f"Kiểm tra: {note}.")
-    if not result.get("output_path"):
+    if not result.get("output_path") and not result.get("download_url"):
         parts.append("Chưa xuất file, vui lòng xem lại phần số liệu.")
     for item in result.get("data_notes", []) + result.get("assumptions", []):
         parts.append(f"Lưu ý: {item}.")
@@ -1274,8 +1274,8 @@ async def finalize_node(state: AgentState) -> dict[str, Any]:
     artifacts: list[dict[str, Any]] = []
     seen: set[str] = set()
     steps = state.get("steps") or []
-    outputs = [(step.get("result") or {}).get("output_path") for step in steps] \
-        or [state.get("result", {}).get("output_path")]
+    outputs = [(step.get("result") or {}).get("download_url") or (step.get("result") or {}).get("output_path") for step in steps] \
+        or [state.get("result", {}).get("download_url") or state.get("result", {}).get("output_path")]
     for output_path in outputs:
         if not output_path:
             continue

@@ -24,3 +24,8 @@ class ReviewParameters(BaseModel):
 class TaskNotify(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
+
+
+class TaskAcknowledge(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")

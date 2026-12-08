@@ -225,6 +225,8 @@ def scope_from_request(request: str, llm_choice: list[str]) -> list[str]:
 
 # --------------------------------------------------------------------------- #
 async def extract_params_node(state: dict[str, Any]) -> dict[str, Any]:
+    from app.agents.progress import emit
+    emit("delivery_stage",stage="planning")
     today = date.today()
     unit_lines = "Đơn vị do người dùng nêu trong yêu cầu; discovery sẽ tra mã và tên."
 
@@ -345,6 +347,8 @@ async def _gather_from_documents(state: dict[str, Any], session) -> dict[str, An
 
 
 async def gather_data_node(state: dict[str, Any]) -> dict[str, Any]:
+    from app.agents.progress import emit
+    emit("delivery_stage",stage="gathering_sources")
     params = state["params"]
     scope = params["ma_don_vi"] or None
     data: dict[str, Any] = {}
@@ -555,6 +559,8 @@ async def _narrative(section_title: str, narrative: str, payload: dict[str, Any]
 
 
 async def render_node(state: dict[str, Any]) -> dict[str, Any]:
+    from app.agents.progress import emit
+    emit("delivery_stage",stage="synthesizing")
     if state.get("error"):
         return {}
 
@@ -726,6 +732,8 @@ def _trich_yeu(params: dict[str, Any], period_label: str) -> str:
 
 
 async def validate_node(state: dict[str, Any]) -> dict[str, Any]:
+    from app.agents.progress import emit
+    emit("delivery_stage",stage="checking_result")
     if state.get("error"):
         return {"validation": {"status": "skipped", "issues": []}}
 
@@ -781,6 +789,8 @@ async def validate_node(state: dict[str, Any]) -> dict[str, Any]:
 # 7. Xuất DOCX + ghi sổ
 # --------------------------------------------------------------------------- #
 async def export_node(state: dict[str, Any]) -> dict[str, Any]:
+    from app.agents.progress import emit
+    emit("delivery_stage",stage="exporting")
     if state.get("error") or state.get("validation", {}).get("status") == "failed":
         return {"output_path": ""}
 
@@ -796,7 +806,11 @@ async def export_node(state: dict[str, Any]) -> dict[str, Any]:
 
     if (trung := await kiem_so_van_ban(so_nhap)):
         return {"output_path": "", "error": trung}
-    template = await TemplateRepository().get(inputs.get("ma_template") or "BC_TONGHOP")
+    if cfg.knowledge_sync_enabled and not inputs.get("ma_template"):
+        # Generic DOCX needs no BE template table or write connection.
+        template = None
+    else:
+        template = await TemplateRepository().get(inputs.get("ma_template") or "BC_TONGHOP")
     template_file = template.file_path if template else ""
     so_ky_hieu = so_nhap
 

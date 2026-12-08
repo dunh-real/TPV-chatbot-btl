@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from app.schemas.common import DeliveryMetadata
+
 from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.reports import ValidationModel
@@ -26,7 +28,7 @@ class PresentationRequest(BaseModel):
     )
 
 
-class PresentationResponse(BaseModel):
+class PresentationResponse(DeliveryMetadata):
     sources: list[dict[str, Any]] = Field(default_factory=list)
     document_outline: dict[str, Any] | None = None
     ai_task_id: int | None = None

@@ -227,6 +227,10 @@ class Settings(BaseSettings):
     task_worker_enabled: bool = True
     task_worker_poll_seconds: float = Field(default=2, ge=0.2, le=60)
     task_lease_seconds: int = Field(default=120, ge=30, le=3600)
+    be_task_state_path: str = "data/be_tasks.sqlite3"
+    be_task_artifact_dir: str = "data/be_artifacts"
+    be_task_artifact_ttl_seconds: int = Field(default=604800, ge=60, le=31536000)
+    be_task_max_artifact_bytes: int = Field(default=104857600, ge=1)
     task_execution_timeout_seconds: int = Field(default=1800, ge=10, le=86400)
 
     # ------------------------------------------------- CSDL ERP (CHỈ ĐỌC) ---

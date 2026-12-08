@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.common import ReferenceModel
+from app.schemas.common import ReferenceModel, DeliveryMetadata
 
 
 class SummaryRequest(BaseModel):
@@ -23,7 +23,7 @@ class SummaryContent(BaseModel):
     sections: list[SummarySection] = Field(min_length=1, max_length=15)
 
 
-class SummaryResponse(BaseModel):
+class SummaryResponse(DeliveryMetadata):
     ai_task_id: int | None = None
     output_file_url: str = ""
     summary: str = ""

@@ -13,7 +13,7 @@ Cập nhật: 08/12/2026 — Asia/Ho_Chi_Minh.
 | C | Truy hồi kho BE theo whitelist, tách kho pháp luật | Đã triển khai local tại `bdbb670`; chưa deploy C | BE nghiệm thu whitelist, cache/history và policy nguồn luật |
 | D | Text-to-SQL PostgreSQL chỉ đọc | Đã triển khai local, kiểm thử PostgreSQL 18 tạm; chưa deploy D | BE xác nhận allowlist/chỉ tiêu, đối chiếu trên PostgreSQL đích |
 | E | Tổng hợp báo cáo từ file, kho và DB | A đã nối đầu vào; pipeline nhiều nguồn chưa có | B/C/D cung cấp công cụ và bằng chứng dùng được |
-| F | Tác vụ nền, tiến độ, nguồn và giao DOCX | Có nền cũ và snapshot từ A | Chốt trách nhiệm ghi trạng thái, API tiến độ và vòng đời file |
+| F | Tác vụ nền, tiến độ, nguồn và giao DOCX | Đã triển khai local; người dùng chọn polling, BE tự ghi DB | BE nghiệm thu contract, retention và snapshot quyền; chưa deploy |
 
 Thứ tự: xác nhận contract A → xây nền job cần cho B → B và C → D → E → hoàn thiện F → nghiệm thu và triển khai. Có thể làm D độc lập với B/C; E chỉ được bật nguồn nào đã sẵn sàng và được phép.
 
@@ -268,7 +268,7 @@ Theo xác nhận của người dùng ngày 08/12/2026: giữ allowlist hiện t
 5. [x] Kiểm một truy vấn đọc hợp lệ, chặn DML trong CTE, nhiều statement, DDL và hàm nguy hiểm. Chạy transaction READ ONLY, statement timeout, giới hạn dòng và số lần sửa SQL; account DB cũng chỉ đọc.
 6. [x] Phân biệt lỗi, rỗng và dữ liệu bị cắt. Không diễn giải rỗng thành 0; không lập báo cáo đầy đủ từ preview bị cắt.
 7. [x] Trả query_id, bảng/cột, điều kiện, số dòng và cảnh báo; chỉ trả SQL chuẩn hoá nếu contract cho phép, không lộ credentials/PII qua log/response.
-8. [x] Đã rà soát và ghi rõ các đường ghi còn tồn tại ở mục dưới; việc thay bằng API BE thuộc F, chưa được coi là đã chuyển xong. Không dùng account PostgreSQL đọc để cấu hình AI_DATABASE_URL.
+8. [x] Đã rà soát và ghi rõ các đường ghi còn tồn tại ở mục dưới; F đã thêm nhánh job/output AI-local cho chế độ BE và chặn engine ghi cũ; các API nghiệp vụ cũ khác vẫn cần contract riêng. Không dùng account PostgreSQL đọc để cấu hình AI_DATABASE_URL.
 9. [x] Giữ quyền bảng/cột theo policy đã xác nhận; roles từ body không tự mở quyền.
 
 ### File liên quan
@@ -287,7 +287,7 @@ Theo xác nhận của người dùng ngày 08/12/2026: giữ allowlist hiện t
 
 ### Các đường ghi còn phải chuyển ở Module F
 
-`db/ai_session.py` / `db/ai_repository.py` vẫn là kết nối ghi nghiệp vụ MSSQL cũ, có `sp_getapplock` và `json_value/isjson`. `services/task_queue.py`, `services/erp_tasks.py`, `services/ai_outputs.py`, `api/tasks.py` và các caller repository còn phụ thuộc ghi này. D không port các câu lệnh ghi sang PostgreSQL, không nuốt lỗi quyền ghi. Trên môi trường BE chỉ đọc giữ `AI_DATABASE_URL` trống; các flow phụ thuộc ghi cũ chưa được coi là sẵn sàng cho tới F. System views SQL Server chỉ còn chạy trong nhánh MSSQL của discovery/catalog.
+`db/ai_session.py` / `db/ai_repository.py` vẫn là kết nối ghi nghiệp vụ MSSQL cũ, có `sp_getapplock` và `json_value/isjson`. `services/task_queue.py`, `services/erp_tasks.py`, `services/ai_outputs.py`, `api/tasks.py` và các caller repository còn phụ thuộc ghi này. D không port các câu lệnh ghi sang PostgreSQL. F đã thay tracking/job/output bằng kho AI-local và chặn engine ghi cũ khi bật chế độ BE; giữ `AI_DATABASE_URL` trống. Các luồng quản trị mẫu/đọc mẫu legacy chưa có contract vẫn không sẵn sàng, không được mở engine ghi để chạy tạm. System views SQL Server chỉ còn chạy trong nhánh MSSQL của discovery/catalog.
 
 
 ### Kiểm thử và nghiệm thu
@@ -374,41 +374,97 @@ Test đề xuất: `test_report_research.py` và cập nhật test report_source
 
 ## 7. Module F — Tác vụ nền, tiến độ và giao DOCX
 
-### Yêu cầu và hiện trạng
+### Quyết định tích hợp và trách nhiệm
 
-BE gửi `X-Erp-Task-Id` cho báo cáo chạy theo tác vụ. BE hiện kéo file từ AI qua DownloadAsync: đường dẫn bắt đầu `/api/` và chứa `/download/`; báo cáo dùng `/api/reports/download/{name}`.
+Ngày 08/12/2026 người dùng xác nhận: **dùng polling, BE tự ghi DB**. Không có callback hoặc API upload kết quả về BE được tự dựng thêm.
 
-A đã giữ task ID và snapshot quyền; hệ thống còn hàng đợi, progress và output tracking cũ gắn với ghi MSSQL. Chưa hoàn tất thiết kế chạy với account DB chỉ đọc.
+| Dữ liệu | Bên tạo/ghi |
+|---|---|
+| AI_Tasks và trạng thái nghiệp vụ BE | BE tạo và ghi; AI chỉ SELECT để xác minh task, tenant, user, TaskType và trạng thái |
+| AI_ReportSummaries, OutputVersions, SourceReferences, ExecutionLogs phía BE | BE ghi từ kết quả AI polling; AI không INSERT/UPDATE các bảng này |
+| Job, lease, snapshot, retry, tiến độ, manifest/checksum/ACK | AI lưu trong SQLite riêng trên đĩa local bền vững |
+| DOCX/PPTX bàn giao tạm | AI giữ bản sao riêng, kiểm quyền tải; BE tải và lưu lâu dài rồi phục vụ user qua API BE |
+| Trạng thái ingest/index | Job/manifest của Module B; BE polling rồi tự cập nhật bản ghi của mình |
 
-### Việc phải làm
+`KNOWLEDGE_SYNC_ENABLED=true` kích hoạt nhánh F. Nhánh MSSQL cũ được giữ cho deployment chưa chuyển; chế độ BE chặn mở engine/repository ghi MSSQL kể cả còn cấu hình AI_DATABASE_URL cũ. Không port câu lệnh ghi sang PostgreSQL, không nuốt lỗi quyền ghi.
 
-1. [ ] Kiểm task đúng tenant/user/loại nghiệp vụ; xác định bên tạo và ghi AI_Tasks, summary, output version, source reference, index status.
-2. [ ] Chốt nơi lưu job/lease/retry và API BE cập nhật trạng thái/tiến độ/kết quả. Account chỉ đọc không thay thế kho job bền vững.
-3. [ ] Có tiến độ nhận yêu cầu → đọc file/tìm nguồn/truy vấn → tổng hợp → kiểm tra → xuất file → hoàn tất/lỗi.
-4. [ ] Chốt polling/callback. SSE phục vụ stream khi kết nối còn mở, không thay trạng thái job bền vững.
-5. [ ] Không giữ transaction DB đọc trong lúc chờ LLM/OCR.
-6. [ ] Trả download_url tương thích BE và kiểm quyền tải theo tenant/user; không dùng local output_path, URI MinIO hay URL tuỳ ý thay đường download.
-7. [ ] Chốt thời hạn artifact, số lần tải và xác nhận BE đã nhận; BE lưu lâu dài và phục vụ người dùng qua API BE.
-8. [ ] Nguồn tài liệu gồm doc_id + đoạn trích/trang/mục; nguồn file tạm có file_id; nguồn SQL có query_id, bảng, điều kiện, cảnh báo. Không lộ secret/PII.
-9. [ ] Chốt quyền đổi trong lúc job đang chạy/retry/history: giữ snapshot tại lúc hỏi hay xin lại whitelist trước khi bàn giao.
-10. [ ] Phục hồi khi process restart, worker mất lease, callback/poll lỗi hoặc client ngắt SSE; không sinh hai kết quả không kiểm soát.
+### Hành vi đã triển khai
 
-Không cần xây API AI upload DOCX về BE theo phương án mặc định hiện tại; giữ BE pull trừ khi có yêu cầu mới.
+1. [x] Kiểm quyền chức năng theo account ERP đã xác minh, chủ task theo cả tenant + user. Không mở quyền xem mọi task cho Admin trong chế độ BE. Roles trong body không cấp quyền.
+2. [x] Khi có X-Erp-Task-Id: SELECT AI_Tasks để đối chiếu Id/TenantId/UserId/TaskType/IsDeleted; chặn loại sai, task Completed lúc bắt đầu, Cancelled hoặc không còn tồn tại. Kiểm lại trước bàn giao/tải kết quả. Xuất File trực tiếp lấy loại nghiệp vụ thực từ task BE và kiểm đúng quyền đó.
+3. [x] Job SQLite bền vững, claim nguyên tử, lease token, heartbeat từ trước bước xác minh account/file; mọi update/finish được fence. Tiến độ không giảm, lưu stage an toàn, không lưu suy luận thô hoặc payload tool trong progress.
+4. [x] Worker BE khởi động bằng TASK_WORKER_ENABLED ngay cả AI_DATABASE_URL trống. Snapshot RequestContext không chứa access token được phục hồi cùng principal đã tra lại từ PostgreSQL.
+5. [x] File đính kèm được copy riêng theo tenant/user/checksum trước khi ACK nhận job, tránh file upload bị thay sau khi xếp hàng. Worker kiểm checksum trước khi dùng. Nhánh F không upload nguồn/đầu ra vào bucket BE bằng tài khoản MinIO chỉ đọc.
+6. [x] Cùng external task ID + payload/snapshot trả cùng job, nội dung khác trả 409. Idempotency nằm trong kho job AI, không dùng AI_Tasks làm hàng đợi.
+7. [x] Sau restart/mất lease, job Processing hết lease chuyển Failed/INTERRUPTED; không tự chạy lại thao tác có thể đã có tác dụng phụ. Retry tường minh tạo task_id mới, liên kết retry_of_task_id, lấy giao whitelist và metadata selector cũ/mới; không có whitelist mới thì kho tài liệu đóng. Retry trùng trả cùng job con.
+8. [x] Bản xuất được copy sang artifact UUID riêng, lưu SHA-256, size và expires_at; tên output BE có UUID để tránh ghi đè cùng giây. Chỉ công bố sau khi workflow thành công, kiểm lại quyền/task và còn lease.
+9. [x] Download qua `/api/reports/download/{name}`; đúng dạng `/api/` + `/download/` mà DownloadAsync của BE dùng. Chặn raw output chưa có manifest, sai user/tenant, thiếu quyền chức năng, file hết hạn/bị xóa hoặc checksum sai. Response `private, no-store`.
+10. [x] Nguồn trả trong `result.sources`: query_id + bảng/cột/điều kiện/số dòng/cảnh báo; doc_id + đoạn trích/trang/mục nếu workflow có cung cấp; file_id cho nguồn đính kèm. Lọc đường dẫn nội bộ, bucket/key, token và các metadata nội bộ khỏi kết quả công khai. Module F không tự tạo nguồn mà workflow E chưa truy xuất.
+11. [x] Production Text-to-SQL đóng kết nối sau đọc schema/policy; mỗi validate/lookup/execute mở kết nối ngắn riêng. Không giữ transaction đọc trong lúc chờ LLM/OCR. Tham số connection của test vẫn do caller quản lý.
+12. [x] Tổng hợp DB mặc định có thể dựng DOCX bố cục chung mà không đọc bảng mẫu MSSQL. Nếu chọn mẫu BE cụ thể, các flow mẫu cũ chưa được coi là đã chuyển; không âm thầm bỏ mẫu được yêu cầu.
+
+### Contract polling và bàn giao
+
+Header nghiệp vụ vẫn là X-Access-Token, X-User-Id, X-Tenant-Id; báo cáo theo task BE gửi thêm X-Erp-Task-Id. **task_id trả từ AI khác erp_task_id của BE**; luôn lưu cả hai, không dùng lẫn.
+
+| API | Chế độ BE |
+|---|---|
+| POST /api/tasks | 202, nhận kind/parameters, trả task_id, erp_task_id, status, detail_url; dữ liệu nghiệp vụ nằm trong parameters |
+| GET /api/tasks/{task_id} | Trạng thái, progress/stage, request_id, retry link, scope_policy; khi hoàn tất có result chứa download_url/artifact/sources |
+| GET /api/tasks?erp_task_id={BE_ID} | Tìm lại job của đúng user/tenant khi mất response nhận yêu cầu; hỗ trợ phân trang/status/kind/khoảng thời gian |
+| POST /api/tasks/{task_id}/retry | Chỉ job lỗi còn đủ tham số; gửi whitelist/filters hiện tại trong JSON. Snapshot mới không rộng hơn bản cũ |
+| GET /api/reports/download/{name} | Tải artifact; thêm X-Content-SHA256 để BE đối chiếu |
+| POST /api/tasks/{task_id}/ack | JSON `{ "sha256": "..." }` (hash tùy chọn); ghi nhận BE xác nhận nhận file, hash sai trả 409; không xóa ngay |
+| GET /api/tasks/{task_id}/result | Shortcut tải file hoặc JSON; BE DownloadAsync nên dùng download_url phía trên. Không hỗ trợ version_id MSSQL; phiên bản xử lý là task_id/retry_of_task_id |
+| GET /api/tasks/{task_id}/source | Bản file đính kèm đã pin, chỉ chủ task có quyền chức năng được tải |
+| PATCH /api/tasks/{task_id}/notify; GET /api/tasks/notifications | Cờ/thông báo riêng để polling; không gửi email hoặc callback |
+| DELETE /api/tasks/{task_id}/output | Chủ task có Ai.AiTask.Delete; đóng quyền tải ngay, worker dọn vật lý. Task đang chạy trả 409 |
+| GET /api/tasks/{task_id}/template | Chưa có contract đọc phiên bản mẫu BE qua AI; trả 404 sau kiểm chủ sở hữu |
+
+Ví dụ tạo job (kèm header đã nêu):
+
+```json
+{
+  "kind": "Aggregate",
+  "parameters": {
+    "request": "Tổng hợp kết quả công tác tháng 11/2026",
+    "doc_ids": ["sql:17", "sql:25"],
+    "file_id": ""
+  },
+  "notify_on_finish": true
+}
+```
+
+BE polling theo detail_url (gợi ý 2–5 giây/lần, backoff khi lỗi mạng); khi Completed lấy `result.download_url`, tải/đối chiếu `result.artifact.sha256`, lưu lâu dài, ghi các bảng nghiệp vụ, rồi ACK. Failed có error_code + request_id để truy vết, không có lỗi driver hoặc credentials thô. ACK là xác nhận ứng dụng của BE, không suy từ số lượt HTTP tải.
+
+Các API đồng bộ `/api/reports/aggregate`, `/draft` và workflow có decorator vẫn chạy đồng bộ nhưng ghi job phía AI. Client/SSE ngắt có thể làm job inline Failed/INTERRUPTED; SSE không thay thế polling. Muốn chạy độc lập kết nối client, dùng POST /api/tasks. Chỉ job Queued nền được worker claim; job inline dở không bị chạy lặp tự động.
+
+### Cấu hình, retention và giới hạn vận hành
+
+- `BE_TASK_STATE_PATH=./data/be_tasks.sqlite3`: file mode 0600, WAL; lưu cùng volume local bền vững. Có thể nhiều worker trên một host/chung ổ local; không dùng SQLite/NFS hoặc coi đây là hàng đợi phân tán nhiều host. Backup DB cùng pinned inputs/artifacts; SQLite mất thì không còn bằng chứng quyền tải.
+- `BE_TASK_ARTIFACT_DIR=./data/be_artifacts`: thư mục riêng, ngoài output public cũ; default TTL `BE_TASK_ARTIFACT_TTL_SECONDS=604800` (7 ngày), trần mỗi artifact `BE_TASK_MAX_ARTIFACT_BYTES=104857600` (100 MiB). Đây là mặc định cấu hình, chưa phải retention BE đã ký xác nhận.
+- Không giới hạn số lần tải trong TTL; lưu số lần yêu cầu tải, không coi là số lần nhận file thành công. ACK không gia hạn TTL. Worker dọn artifact hết hạn/đã xóa và bản sao chưa công bố bị bỏ lại sau crash; khi worker tắt thì download vẫn chặn TTL nhưng chưa dọn vật lý.
+- Job metadata, kết quả JSON và pinned inputs hiện giữ để retry; chưa có chính sách tự xóa toàn bộ job/input. BE cần chốt retention riêng trước production, không coi TTL artifact là đã xóa mọi dữ liệu job.
+- `scope_policy=request_snapshot`: dùng whitelist tại lúc hỏi cho một lượt chạy. Retry chỉ thu hẹp theo whitelist mới; quyền chức năng/account và task BE được tra lại. AI lưu fingerprint quyền ERP đã xác minh: nếu grant/deny/static-admin thay đổi thì chặn công bố/tải lại kết quả cũ, kể cả còn quyền chức năng báo cáo; retry tường minh dùng snapshot quyền mới. Fingerprint không thay thế ACL tài liệu theo nhóm/kho. AI chưa có API hỏi lại ACL tài liệu trong lúc job đang chạy/tải. BE phải kiểm quyền hiện tại trước khi giao báo cáo cho user; chính sách hủy/redact báo cáo khi quyền nguồn đổi vẫn cần BE xác nhận.
+- Module E chưa hoàn tất nên F không đồng nghĩa planner nhiều nguồn đã chạy. Các API quản trị mẫu/preview và workflow cần mẫu BE đã công bố còn cần contract đọc/mapping phù hợp; không bật lại engine ghi MSSQL để vượt qua giới hạn này.
+- Chưa deploy F lên yuu/kien, chưa test LLM thật hoặc dữ liệu/task thật của BE. Không thay MinIO dev s3.tpvtech.vn hay cấu hình DB/secret server.
 
 ### File liên quan
 
-`services/task_queue.py`, `services/tasks.py`, `services/erp_tasks.py`, `services/ai_outputs.py`, `agents/progress.py`, `api/tasks.py`, `api/files.py`, `api/reports.py`, `schemas/tasks.py`, `schemas/reports.py`.
+Mới: `services/delivery_state.py`, `services/report_delivery.py`, `backend/tests/test_report_delivery.py`.
 
-Thêm `services/be_client.py` nếu cần gọi API tiến độ/kết quả. Không coi API callback đã tồn tại khi chưa có contract.
+Sửa: `api/tasks.py`, `api/files.py`, `api/reports.py`, `api/presentations.py`, `api/documents.py`, `services/ai_outputs.py`, `services/knowledge_db.py`, `services/erp_discovery.py`, `services/storage.py`, `db/ai_session.py`, `agents/graph.py`, node report/drafting, `documents/the_thuc.py`, schemas response/task, `main.py`, `core/config.py`, `.env.example` và test discovery/PostgreSQL. Không thêm be_client.py vì người dùng đã chọn polling.
 
 ### Kiểm thử và nghiệm thu
 
-Test đề xuất: `test_report_delivery.py`, cập nhật `test_uc37.py` và test BE contract.
+Đã chạy **556 test passed** trên 26 file hồi quy, có PostgreSQL 18 local thật; sau chỉnh cuối về xóa kết quả JSON, chạy lại **19 test Module F đều pass**. Có cảnh báo payload index Qdrant in-memory; không có test failed. LLM được giả lập; DOCX dùng builder thật và đọc lại bằng python-docx, chưa phải nghiệm thu trên BE thật.
 
-- [ ] Task sai tenant/user bị chặn; worker phục hồi đúng snapshot; retry không tự mở quyền.
-- [ ] Có tiến độ/trạng thái cuối và lỗi truy vết được theo task/request ID.
-- [ ] BE tải được DOCX qua đúng đường download, tải chéo tenant bị chặn.
-- [ ] Restart/retry không mất job hoặc ghi đè kết quả sai; hoạt động mà không ghi bằng account read-only.
+- [x] Kiểm thử job/polling/download/ACK với SQLite thật và filesystem tạm; fake repository ghi BE sẽ làm test fail nếu bị gọi.
+- [x] Kiểm sai tenant/user/quyền, idempotency, file nguồn bị thay, mất lease/restart/cancel, retry thu hẹp whitelist và bộ lọc giao rỗng.
+- [x] Kiểm artifact checksum sai/hết hạn/xóa, không fallback sang raw output; dựng DOCX thật bằng builder, polling và tải đúng bytes.
+- [x] Kiểm PostgreSQL local thật: xác minh task chỉ đọc theo chủ/tenant/type/status; không giữ connection khi gọi model ở production path.
+- [ ] BE nghiệm thu contract trên task/schema thật, mapping TaskType/Status và polling/ACK; chốt retention và quyền nguồn thay đổi giữa job.
+- [ ] Triển khai volume/job worker và chạy đầu cuối với LLM/MinIO/DB của môi trường tích hợp.
 
 ## 8. Các điểm cần BE xác nhận trước khi triển khai tiếp
 
@@ -425,7 +481,7 @@ Chỉ giữ những câu hỏi chưa có câu trả lời; khi được xác nh�
 | C | Thu hồi quyền với history/cache/citation cũ; kho pháp luật được dùng tự động hay cần quyền/cờ nguồn riêng |
 | D | Allowlist bảng/cột, cấm PII, bảng không TenantId/host; phiên bản PostgreSQL đích, statement timeout và TLS |
 | E | Tên trường/mức hỗ trợ nhiều file; quy tắc ưu tiên dữ liệu DB so với tài liệu ký và xử lý số liệu mâu thuẫn |
-| F | API tiến độ/kết quả, bên ghi từng bảng nghiệp vụ, polling/callback/SSE, retention/download và xử lý quyền thay đổi giữa job |
+| F | Đã chọn polling và BE tự ghi DB; còn nghiệm thu schema TaskType/Status, task_id khác erp_task_id, retention artifact/job/input, snapshot quyền và deploy volume/worker |
 
 JSON upsert/job polling/quyền delete ngang quyền nạp đã được triển khai sau cờ KNOWLEDGE_SYNC_ENABLED và test trên yuu. Chưa có xác nhận BE đã chuyển caller hoặc nghiệm thu đầy đủ.
 

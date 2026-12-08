@@ -186,7 +186,11 @@ def versioned_stem(stem: str) -> str:
     Đổi lại, thư mục output dồn file theo thời gian và cần dọn định kỳ. Đó là cái
     giá rẻ hơn nhiều so với việc người dùng đọc nhầm một bản báo cáo cũ.
     """
-    return f"{tenant_stem(stem)}__{datetime.now():%Y%m%d-%H%M%S}"
+    version = f"{tenant_stem(stem)}__{datetime.now():%Y%m%d-%H%M%S}"
+    if get_settings().knowledge_sync_enabled:
+        from uuid import uuid4
+        version += "__" + uuid4().hex
+    return version
 
 
 def tenant_of(filename: str) -> int | None:

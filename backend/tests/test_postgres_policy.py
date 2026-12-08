@@ -205,3 +205,43 @@ async def test_postgres_identity_uses_tenant_scoped_access(monkeypatch):
         return who.access
     monkeypatch.setattr('app.services.knowledge_db.find_access',find)
     assert (await _kem_quyen(Principal(2,'11'))).access==who.access
+
+
+def test_be_task_validation_reads_owner_tenant_kind_and_status_only(pg, monkeypatch):
+    from contextlib import contextmanager
+    from app.services import knowledge_db
+    from app.services.integration_errors import IntegrationError
+    conn,_=pg
+    conn.execute(text('CREATE TABLE "AI_Tasks" ("Id" int,"TenantId" int,"UserId" int,"TaskType" text,"Status" text,"IsDeleted" boolean)'))
+    conn.execute(text("INSERT INTO \"AI_Tasks\" VALUES (7,2,11,'Aggregate','Processing',false),(8,2,11,'Aggregate','Completed',false),(9,2,11,'Aggregate','Cancelled',false)"))
+    conn.commit()
+    @contextmanager
+    def read():
+        with read_transaction(conn):yield conn
+    monkeypatch.setattr(knowledge_db,'read_connection',read)
+    try:
+        assert knowledge_db.verify_task(7,11,2,'Aggregate')['Id']==7
+        for args in [(7,12,2,'Aggregate'),(7,11,3,'Aggregate'),(7,11,2,'Draft'),(8,11,2,'Aggregate')]:
+            with pytest.raises(IntegrationError):knowledge_db.verify_task(*args)
+        assert knowledge_db.verify_task(8,11,2,'Aggregate',starting=False)['Status']=='Completed'
+        with pytest.raises(IntegrationError):knowledge_db.verify_task(9,11,2,'Aggregate',starting=False)
+    finally:
+        conn.rollback();conn.execute(text('DROP TABLE "AI_Tasks"'));conn.commit()
+
+
+def test_postgres_production_path_closes_transaction_during_model_wait(pg, monkeypatch):
+    from test_erp_discovery import Model,response
+    from app.services.erp_discovery import get_sql_engine
+    monkeypatch.setattr(get_settings(),'erp_database_url',os.environ['TEST_POSTGRES_URL'])
+    get_sql_engine.cache_clear()
+    engine=get_sql_engine()
+    _,store=pg
+    class Checked(Model):
+        def create(self,**kwargs):
+            assert engine.pool.checkedout()==0
+            return super().create(**kwargs)
+    try:
+        result=run_discovery('Đếm hồ sơ',principal=principal(),client=Checked(response('SELECT COUNT(*) AS total FROM "Hrm_EmployeeProfile"')),store=store)
+        assert result.rows==[[2]] and engine.pool.checkedout()==0
+    finally:
+        engine.dispose();get_sql_engine.cache_clear()

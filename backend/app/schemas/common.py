@@ -63,3 +63,10 @@ class RequestCheckResponse(BaseModel):
     server_time: str = ""
     # Chỉ điền khi gọi từ chính máy chủ - xem ghi chú ở `app.main`.
     cors_da_khai: list[str] | None = None
+
+
+class DeliveryMetadata(BaseModel):
+    erp_task_id: int | None = None
+    sources: list[dict[str, Any]] = Field(default_factory=list)
+    artifact: dict[str, Any] | None = None
+    scope_policy: str = ""

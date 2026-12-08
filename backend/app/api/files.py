@@ -33,6 +33,10 @@ NO_CACHE = {"Cache-Control": "no-cache, must-revalidate"}
 
 async def output_file_response(filename: str) -> FileResponse:
     """File trong thư mục output: đã chặn vượt thư mục, đọc chéo tenant, và cache cũ."""
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        from app.services.report_delivery import artifact_response
+        return await artifact_response(filename)
     from app.db.ai_session import enabled, repository
     if enabled():
         from sqlalchemy import select

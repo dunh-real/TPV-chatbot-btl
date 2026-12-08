@@ -98,6 +98,10 @@ def tracked_workflow(kind):
             from app.core.runtime import test_mode
             if test_mode.get():
                 return await function(*args, **kwargs)
+            from app.core.config import get_settings
+            if get_settings().knowledge_sync_enabled:
+                from app.services.report_delivery import inline
+                return await inline(function,kind,args,kwargs)
             from app.db import ai_session
             from app.services import tasks, task_queue
             external = ai_session.erp_task_id.get()

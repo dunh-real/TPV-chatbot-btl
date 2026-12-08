@@ -92,8 +92,11 @@ async def lifespan(app: FastAPI):
         await _warmup()
 
     schema_task = asyncio.create_task(watch_schema()) if settings.erp_database_url else None
-    from app.services.task_queue import serve as serve_tasks
-    task_worker = asyncio.create_task(serve_tasks()) if settings.task_worker_enabled and settings.ai_database_url else None
+    if settings.knowledge_sync_enabled:
+        from app.services.report_delivery import serve as serve_tasks
+    else:
+        from app.services.task_queue import serve as serve_tasks
+    task_worker = asyncio.create_task(serve_tasks()) if settings.task_worker_enabled and (settings.knowledge_sync_enabled or settings.ai_database_url) else None
     from app.services.knowledge_sync import serve as serve_knowledge
     knowledge_worker = asyncio.create_task(serve_knowledge()) if settings.knowledge_sync_enabled and settings.knowledge_worker_enabled else None
     try:

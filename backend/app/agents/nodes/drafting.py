@@ -142,6 +142,8 @@ async def select_template_node(state: dict[str, Any]) -> dict[str, Any]:
 # 3. Lấy số liệu từ CSDL
 # --------------------------------------------------------------------------- #
 async def fetch_data_node(state: dict[str, Any]) -> dict[str, Any]:
+    from app.agents.progress import emit
+    emit("delivery_stage",stage="gathering_sources")
     if state.get("error") or state.get("missing_input"):
         return {}
     question = state["request"]
@@ -166,6 +168,8 @@ async def fetch_data_node(state: dict[str, Any]) -> dict[str, Any]:
 # 4. Dựng từng mục
 # --------------------------------------------------------------------------- #
 async def render_sections_node(state: dict[str, Any]) -> dict[str, Any]:
+    from app.agents.progress import emit
+    emit("delivery_stage",stage="synthesizing")
     if state.get("error") or state.get("missing_input"):
         return {}
     from app.documents.nhan_cot import gan_nhan_moi_truy_van
@@ -178,6 +182,8 @@ async def render_sections_node(state: dict[str, Any]) -> dict[str, Any]:
 # 5. Đối chiếu số liệu + kiểm tra đủ mục
 # --------------------------------------------------------------------------- #
 async def validate_node(state: dict[str, Any]) -> dict[str, Any]:
+    from app.agents.progress import emit
+    emit("delivery_stage",stage="checking_result")
     if state.get("error") or state.get("missing_input"):
         return {"validation": {"status": "skipped", "issues": []}}
 
@@ -267,6 +273,8 @@ def _resolve_meta(template: dict[str, Any], state: dict[str, Any]) -> dict[str, 
 
 
 async def export_node(state: dict[str, Any]) -> dict[str, Any]:
+    from app.agents.progress import emit
+    emit("delivery_stage",stage="exporting")
     if state.get("error") or state.get("missing_input"):
         return {}
     if state.get("validation", {}).get("status") == "failed":

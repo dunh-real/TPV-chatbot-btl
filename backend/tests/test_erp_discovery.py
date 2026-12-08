@@ -258,3 +258,22 @@ def test_tool_call_budget_cannot_be_exceeded(database, monkeypatch):
     with pytest.raises(ToolError):
         run_discovery("Nhân sự", principal=identity(), client=model, connection=conn, store=store)
     assert len(model.requests) == 1
+
+
+def test_production_discovery_releases_connection_while_waiting_for_model(database,monkeypatch):
+    from contextlib import contextmanager
+    conn,store=database
+    opened=0
+    @contextmanager
+    def connect():
+        nonlocal opened
+        opened+=1
+        try:yield conn
+        finally:opened-=1
+    monkeypatch.setattr('app.services.erp_discovery.get_sql_engine',lambda:NS(connect=connect))
+    class CheckedModel(Model):
+        def create(self,**kwargs):
+            assert opened==0,'DB connection held while waiting for LLM'
+            return super().create(**kwargs)
+    result=run_discovery('Đếm hồ sơ',principal=identity(),client=CheckedModel(response('SELECT COUNT(*) AS total FROM dbo.Hrm_EmployeeProfile')),store=store)
+    assert result.rows==[[2]] and opened==0

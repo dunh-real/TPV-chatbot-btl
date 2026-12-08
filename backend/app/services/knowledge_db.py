@@ -134,3 +134,18 @@ def healthcheck():
             return conn.execute(text('SELECT 1')).scalar()==1
     except Exception:
         return False
+
+
+def verify_task(task_id, user, tenant, kind, *, starting=True):
+    """BE owns task creation/status. AI verifies identity/type through SELECT only."""
+    with read_connection() as conn:
+        row = conn.execute(text('SELECT "Id","TaskType","Status" FROM "AI_Tasks" '
+            'WHERE "Id"=:task AND "TenantId"=:tenant AND "UserId"=:user AND NOT "IsDeleted"'),
+            {'task':task_id,'tenant':tenant,'user':user}).mappings().first()
+    if row is None:
+        raise IntegrationError('PARTITION_DENIED','Không tìm thấy tác vụ BE của tài khoản',404)
+    if kind is not None and row['TaskType'] != kind:
+        raise IntegrationError('INVALID_REQUEST','Loại tác vụ BE không khớp nghiệp vụ',409)
+    if row['Status']=='Cancelled' or (starting and row['Status']=='Completed'):
+        raise IntegrationError('INVALID_REQUEST','Tác vụ BE đã kết thúc',409)
+    return dict(row)

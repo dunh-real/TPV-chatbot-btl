@@ -157,24 +157,45 @@ class GuardedExecutor:
             return {"ok": False, "error": error, "error_type": error_type, "db_ms": (time.perf_counter() - started) * 1000}
 
 
+class DetachedExecutor:
+    """Each tool call owns a short connection; no DB transaction during LLM waits."""
+    def __init__(self,policy,max_rows):
+        self.policy,self.max_rows=policy,max_rows
+
+    def validate(self,sql):
+        with get_sql_engine().connect() as connection,read_transaction(connection):
+            return GuardedExecutor(connection,self.policy,self.max_rows).validate(sql)
+
+    def execute(self,sql):
+        with get_sql_engine().connect() as connection:
+            return GuardedExecutor(connection,self.policy,self.max_rows).execute(sql)
+
+
 def run_discovery(question, *, principal, client=None, connection=None, store=None) -> QueryResult:
     # Không chạm DB/schema/model khi chưa xác định được danh tính và quyền.
     if principal.access is None or not principal.user_id or type(principal.tenant_id) is not int or principal.access.tenant_id != principal.tenant_id:
         raise ToolError("Cần xác định tài khoản và tenant ERP hợp lệ trước khi truy vấn dữ liệu")
     if connection is None:
-        with get_sql_engine().connect() as conn:
-            return run_discovery(question, principal=principal, client=client, connection=conn, store=store)
+        cfg=get_settings()
+        with get_sql_engine().connect() as conn,read_transaction(conn):
+            snapshot=(store or get_schema_store()).refresh(conn)
+            path=cfg.erp_postgres_policy_file if snapshot['database']['dialect']=='postgresql' else cfg.erp_sql_policy_file
+            policy=SQLPolicy(snapshot,path,principal,connection=conn)
+        return _run_connected(question,principal=principal,client=client,connection=None,store=store,prepared=(snapshot,policy))
     with read_transaction(connection):
         return _run_connected(question, principal=principal, client=client, connection=connection, store=store)
 
 
-def _run_connected(question, *, principal, client, connection, store):
+def _run_connected(question, *, principal, client, connection, store, prepared=None):
     cfg = get_settings()
-    snapshot = (store or get_schema_store()).refresh(connection)
-    policy_path = cfg.erp_postgres_policy_file if snapshot["database"]["dialect"] == "postgresql" else cfg.erp_sql_policy_file
-    policy = SQLPolicy(snapshot, policy_path, principal, connection=connection)
+    if prepared:
+        snapshot,policy=prepared
+    else:
+        snapshot = (store or get_schema_store()).refresh(connection)
+        policy_path = cfg.erp_postgres_policy_file if snapshot["database"]["dialect"] == "postgresql" else cfg.erp_sql_policy_file
+        policy = SQLPolicy(snapshot, policy_path, principal, connection=connection)
     catalog = AuthorizedCatalog(snapshot, policy, cfg.erp_postgres_semantic_file if policy.dialect == "postgres" else cfg.erp_semantic_file)
-    executor = GuardedExecutor(connection, policy, cfg.erp_text2sql_max_rows)
+    executor = GuardedExecutor(connection, policy, cfg.erp_text2sql_max_rows) if connection is not None else DetachedExecutor(policy,cfg.erp_text2sql_max_rows)
     catalog.executor = executor
     prompt = SYSTEM.replace("T-SQL", "PostgreSQL" if policy.dialect == "postgres" else "T-SQL") + "\nToday: " + time.strftime("%Y-%m-%d") + "\nAUTHORIZED_SCHEMA:\n"
     import json
@@ -221,6 +242,8 @@ def _run_connected(question, *, principal, client, connection, store):
 async def query_erp(question: str) -> QueryResult:
     if not isinstance(question, str) or not question.strip() or len(question) > 12000:
         raise ToolError("Câu hỏi ERP phải có nội dung và không vượt quá 12.000 ký tự")
+    from app.agents.progress import emit
+    emit("delivery_stage",stage="querying_database")
     principal = current_principal()
     return await anyio.to_thread.run_sync(lambda: run_discovery(question.strip(), principal=principal))
 

@@ -35,7 +35,7 @@ async def create(request: PresentationRequest) -> PresentationResponse:
     if request.nguon == "tai_lieu":
         kwargs.update(nguon=request.nguon, file_id=request.file_id)
     result = await run_presentation_workflow(request.request, **kwargs)
-    if result.get("output_path"):
+    if result.get("output_path") and not result.get("download_url"):
         result["download_url"] = (
             f"/api/presentations/download/{quote(Path(result['output_path']).name)}"
         )

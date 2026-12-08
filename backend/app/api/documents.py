@@ -544,8 +544,8 @@ async def giao_viec(request: GiaoViecRequest) -> GiaoViecResponse:
     registered = await register_file(path)
     return GiaoViecResponse(
         ai_task_id=registered["ai_task_id"],
-        loai=request.loai, file_name=path.name,
-        download_url=f"/api/documents/download/{quote(path.name)}",
+        loai=request.loai, file_name=registered.get("file_name",path.name),
+        download_url=registered.get("download_url") or f"/api/documents/download/{quote(path.name)}",
         task_count=len(tasks),
     )
 

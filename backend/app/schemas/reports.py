@@ -8,7 +8,7 @@ from app.core.request_context import BEIdentity
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.schemas.common import ReferenceModel
+from app.schemas.common import ReferenceModel, DeliveryMetadata
 from app.schemas.templates import PERIOD_PATTERN
 
 
@@ -89,7 +89,7 @@ class RegulationRef(BaseModel):
     score: float = 0.0
 
 
-class DraftResponse(BaseModel):
+class DraftResponse(DeliveryMetadata):
     period: str = ""
     template_id: int | None = None
     template_version: int | None = None
@@ -176,7 +176,7 @@ class AggregateSection(BaseModel):
     image_caption: str = ""
 
 
-class AggregateResponse(BaseModel):
+class AggregateResponse(DeliveryMetadata):
     template: str = ""
     template_name: str = ""
     ai_task_id: int | None = None

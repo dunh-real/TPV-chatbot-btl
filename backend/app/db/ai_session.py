@@ -27,11 +27,13 @@ class DocumentNumberConflict(ValueError):
 
 
 def enabled():
-    return bool(get_settings().ai_database_url)
+    return bool(get_settings().ai_database_url) and not get_settings().knowledge_sync_enabled
 
 
 def get_engine():
     global _engine
+    if get_settings().knowledge_sync_enabled:
+        raise AINotConfigured("Chế độ BE chỉ đọc không mở kết nối ghi nghiệp vụ MSSQL; BE tự lưu trạng thái/kết quả")
     url = get_settings().ai_database_url
     if not url.startswith("mssql+aioodbc://"):
         raise AINotConfigured("AI_DATABASE_URL phải là kết nối MSSQL mssql+aioodbc")
@@ -42,6 +44,8 @@ def get_engine():
 
 async def tables():
     global _tables
+    if get_settings().knowledge_sync_enabled:
+        raise AINotConfigured("Luồng nghiệp vụ cũ chưa có contract BE chỉ đọc; không được ghi DB BE")
     if not enabled():
         raise AINotConfigured("Chưa cấu hình AI_DATABASE_URL cho MSSQL nghiệp vụ")
     if _tables is None:
