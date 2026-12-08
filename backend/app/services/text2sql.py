@@ -18,7 +18,7 @@ def tool_schemas(catalog):
     specs = [
         ("describe_tables", "Inspect authorized columns, types and primary keys.", tables, ["tables"]),
         ("get_relations", "Inspect declared foreign keys between authorized tables.", tables, ["tables"]),
-        ("validate_sql", "Validate read-only SQL, permissions and SQL Server binding without executing it.",
+        ("validate_sql", "Validate read-only SQL and table/column/tenant policy without executing it.",
          {"sql": {"type": "string"}}, ["sql"]),
     ]
     if catalog.lookup_columns:
@@ -102,7 +102,7 @@ class DiscoveryPipeline:
     def run(self, question):
         self.tool_log, self.attempts, self.calls = [], [], 0
         self.deadline = time.monotonic() + self.timeout
-        messages = [{"role": "system", "content": self.system_prompt + ACCURACY_RULES},
+        messages = [{"role": "system", "content": self.system_prompt + ACCURACY_RULES.replace("T-SQL", "PostgreSQL" if getattr(self.catalog, "dialect", "tsql") == "postgres" else "T-SQL")},
                     {"role": "user", "content": question}]
         sql, result = "", {"ok": False}
         try:
@@ -124,7 +124,9 @@ class DiscoveryPipeline:
                     "task": "Repair failed SQL without changing the original question. Combine all requested metrics into ONE read-only SELECT (CTEs allowed) in ONE sql code block.",
                     "question": question, "sql": sql, "error": result.get("error")}, ensure_ascii=False)})
         except Exception as exc:
-            result = {"ok": False, "error": str(exc)[:500],
+            error = ("Text-to-SQL hết thời gian xử lý" if isinstance(exc, TimeoutError) else
+                     "Không hoàn tất được sinh SQL trong giới hạn xử lý") if getattr(self.catalog, "dialect", "tsql") == "postgres" else str(exc)[:500]
+            result = {"ok": False, "error": error,
                       "error_type": "timeout" if isinstance(exc, TimeoutError) else "generation_error"}
         return {"exec_ok": result["ok"], "result": result, "error_type": result.get("error_type"),
                 "error": result.get("error"), "sql": sql, "llm_calls": self.calls,

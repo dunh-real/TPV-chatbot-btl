@@ -76,19 +76,22 @@ def reflect_schema(connection) -> dict:
         tables = sqlserver_tables(connection)
     else:
         inspector = inspect(connection)
-        schemas = inspector.get_schema_names() if connection.dialect.name == "mssql" else [None]
+        schemas = (["public"] if connection.dialect.name == "postgresql" else [None])
         tables = {}
         for schema in sorted(schemas, key=str):
             if schema in {"sys", "INFORMATION_SCHEMA", "guest"} or str(schema).startswith("db_"):
                 continue
             for name in sorted(inspector.get_table_names(schema=schema)):
                 full = f"{schema or 'dbo'}.{name}"
+                reflected_columns = inspector.get_columns(name, schema=schema)
                 columns = {c["name"].lower(): {"name": c["name"], "type": str(c["type"]),
                            "nullable": bool(c.get("nullable"))}
-                           for c in inspector.get_columns(name, schema=schema)}
+                           for c in reflected_columns}
                 relations = [{"target": f"{fk.get('referred_schema') or schema or 'dbo'}.{fk['referred_table']}",
                               "columns": list(zip(fk["constrained_columns"], fk["referred_columns"]))}
                              for fk in inspector.get_foreign_keys(name, schema=schema)]
+                if full.lower() in tables or len(columns) != len(reflected_columns):
+                    raise ValueError("Schema có định danh trùng khi chuẩn hóa; cần policy tên riêng")
                 tables[full.lower()] = {"name": full, "schema": schema or "dbo", "table": name,
                     "columns": columns, "primary_key": inspector.get_pk_constraint(name, schema=schema).get("constrained_columns", []),
                     "relations": sorted(relations, key=lambda r: json.dumps(r, sort_keys=True))}
@@ -132,6 +135,8 @@ class AuthorizedCatalog:
     def __init__(self, snapshot, policy, semantic_path=""):
         from app.services.erp_semantic import enrich_semantics
         self.tables, self.policy = deepcopy(policy.tables), policy
+        self.dialect = policy.dialect
+        self.default_schema = policy.default_schema
         for name, table in self.tables.items():
             table["access_scope"] = policy.rules[name]["scope"]
         self.semantic_version = enrich_semantics(snapshot, self.tables, semantic_path)
@@ -141,8 +146,8 @@ class AuthorizedCatalog:
         self.executor = None
 
     def table(self, name):
-        key = str(name).replace("[", "").replace("]", "").lower()
-        key = key if "." in key else "dbo." + key
+        key = str(name).replace("[", "").replace("]", "").replace('"', "").lower()
+        key = key if "." in key else self.default_schema + "." + key
         if key not in self.tables:
             raise ValueError("Bảng nằm ngoài quyền truy cập")
         return self.tables[key]
@@ -168,15 +173,17 @@ class AuthorizedCatalog:
         # SQLGlot trích dẫn identifier/literal; executor vẫn áp dụng quyền và tenant.
         from sqlglot import exp
         field = exp.column(info["columns"][key]["name"], quoted=True)
-        query = exp.select(field.copy().as_("value")).distinct().from_(info["name"])
+        query = exp.select(field.copy().as_("value")).distinct().from_(exp.Table(
+            this=exp.to_identifier(info["table"], quoted=True), db=exp.to_identifier(info["schema"], quoted=True)))
         query = query.where(exp.Not(this=field.copy().is_(exp.Null())))
         if search:
             escaped = search.replace("~", "~~").replace("%", "~%").replace("_", "~_").replace("[", "~[")
-            query = query.where(exp.Escape(this=exp.Like(this=field.copy(), expression=exp.National(this="%" + escaped + "%")), expression=exp.Literal.string("~")))
+            query = query.where(exp.Escape(this=exp.Like(this=field.copy(), expression=exp.Literal.string("%" + escaped + "%")), expression=exp.Literal.string("~")))
         if "isdeleted" in info["columns"]:
-            query = query.where(exp.column("IsDeleted").eq(0))
+            query = query.where(exp.column(info["columns"]["isdeleted"]["name"], quoted=True).eq(
+                exp.false() if self.dialect == "postgres" else 0))
         query = query.order_by(field.copy()).limit(limit + 1)
-        result = self.executor.execute(query.sql(dialect="tsql"))
+        result = self.executor.execute(query.sql(dialect=self.dialect))
         if not result["ok"]:
             return result
         return {"values": [row[0] for row in result["rows"][:limit]],

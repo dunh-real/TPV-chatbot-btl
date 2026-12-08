@@ -19,7 +19,7 @@ def context(tmp_path):
             "quantity": {"name": "Quantity"}}}}}
     tables = {"dbo.asm_assets": deepcopy(snapshot["tables"]["dbo.asm_assets"])}
     del tables["dbo.asm_assets"]["columns"]["purchaseprice"]
-    policy = SimpleNamespace(tables=tables, rules={"dbo.asm_assets": {
+    policy = SimpleNamespace(dialect="tsql", default_schema="dbo", tables=tables, rules={"dbo.asm_assets": {
         "scope": "department", "lookup_columns": []}})
     document = {"version": "1", "tables": {"dbo.Asm_Assets": {
         "meaning": "Danh mục tài sản", "columns": {

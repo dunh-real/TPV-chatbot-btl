@@ -8,7 +8,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import partial
 
-from sqlalchemy import event
+from sqlalchemy import event, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import Settings, get_settings
@@ -62,12 +63,17 @@ def get_erp_engine(settings: Settings | None = None) -> AsyncEngine:
                 "thiết bị / nhân sự."
             )
         _engine = create_async_engine(
-            cfg.erp_database_url,
+            make_url(cfg.erp_database_url).set(drivername="postgresql+psycopg") if cfg.erp_database_url.startswith("postgresql") else cfg.erp_database_url,
             echo=cfg.erp_echo,
+            hide_parameters=True,
             pool_pre_ping=True,
             **({"connect_args": {"after_created": partial(
                 _configure_odbc_timeout, seconds=cfg.erp_text2sql_query_timeout)}}
-               if cfg.erp_database_url.startswith("mssql+aioodbc") else {}),
+               if cfg.erp_database_url.startswith("mssql+aioodbc") else
+               {"connect_args": {"connect_timeout":10, "options":
+                   "-c default_transaction_read_only=on -c statement_timeout=" +
+                   str(max(1, int(cfg.erp_text2sql_query_timeout * 1000)))}}
+               if cfg.erp_database_url.startswith("postgresql") else {}),
             **({} if cfg.erp_database_url.startswith("sqlite")
                else {"pool_size": 5, "max_overflow": 10}),
         )
@@ -98,6 +104,10 @@ async def erp_session_scope() -> AsyncIterator[AsyncSession]:
     """Phiên đọc ERP. Luôn rollback khi đóng - không có gì để commit."""
     async with get_erp_session_factory()() as session:
         try:
+            if get_erp_engine().dialect.name == "postgresql":
+                await session.connection(execution_options={"postgresql_readonly": True})
+                await session.execute(text("SELECT set_config('statement_timeout', :timeout, true)"),
+                    {"timeout": str(max(1, int(get_settings().erp_text2sql_query_timeout * 1000)))})
             yield session
         finally:
             await session.rollback()

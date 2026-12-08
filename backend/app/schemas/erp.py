@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_serializer
 
@@ -25,6 +25,9 @@ class QueryResult(BaseModel):
     policy_version: str
     semantic_version: str = ""
     source_tables: list[str]
+    source_columns: list[str] = Field(default_factory=list)
+    conditions: list[str] = Field(default_factory=list)
+    result_status: Literal["complete", "empty", "preview"] = "complete"
     warnings: list[str] = Field(default_factory=list)
 
     @field_serializer("rows", when_used="json")

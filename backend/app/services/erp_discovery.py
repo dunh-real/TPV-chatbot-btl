@@ -1,4 +1,4 @@
-"""Nối pipeline discovery nội bộ với metadata, chính sách quyền và SQL Server ERP."""
+"""Discovery ERP theo dialect PostgreSQL/MSSQL, qua policy và transaction chỉ đọc."""
 from __future__ import annotations
 
 import asyncio
@@ -25,6 +25,7 @@ from app.schemas.erp import QueryColumn, QueryResult
 from app.services.erp_sql_catalog import AuthorizedCatalog, SchemaStore
 from app.services.erp_sql_policy import SQLPolicy
 from app.tools.base import ToolError
+from app.services.postgres_readonly import read_transaction
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +35,9 @@ def save_sql_log(folder, query_id, question, tenant_id, user_id, outcome):
     if not folder:
         return
     record = dict(query_id=query_id, time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                  question=question, tenant_id=tenant_id, user_id=user_id,
+                  tenant_id=tenant_id, user_id=user_id,
                   **{key: outcome.get(key) for key in
-                     ("sql", "exec_ok", "error_type", "error", "llm_calls", "tool_calls", "attempts")})
+                     ("exec_ok", "error_type", "llm_calls", "tool_calls", "attempts")})
     try:
         path = Path(folder)
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -70,9 +71,11 @@ def get_sql_engine():
     if not cfg.erp_database_url:
         raise ErpNotConfigured("Chưa cấu hình ERP_DATABASE_URL")
     url = make_url(cfg.erp_database_url)
-    driver = {"mssql+aioodbc": "mssql+pyodbc", "sqlite+aiosqlite": "sqlite"}.get(url.drivername, url.drivername)
-    engine = create_engine(url.set(drivername=driver), pool_pre_ping=True,
-                           **({"connect_args": {"timeout": 10}} if driver == "mssql+pyodbc" else {}))
+    driver = {"mssql+aioodbc": "mssql+pyodbc", "sqlite+aiosqlite": "sqlite",
+              "postgresql": "postgresql+psycopg", "postgresql+asyncpg": "postgresql+psycopg"}.get(url.drivername, url.drivername)
+    engine = create_engine(url.set(drivername=driver), pool_pre_ping=True, hide_parameters=True,
+                           **({"connect_args": {"timeout": 10}} if driver == "mssql+pyodbc" else
+                              {"connect_args": {"connect_timeout":10, "options": "-c default_transaction_read_only=on"}} if driver == "postgresql+psycopg" else {}))
     event.listen(engine, "before_cursor_execute", _reject_writes)
     if driver == "mssql+pyodbc":
         @event.listens_for(engine, "connect")
@@ -99,6 +102,8 @@ class GuardedExecutor:
             for column in metadata:
                 if column["error_message"]:
                     raise ValueError(column["error_message"])
+        elif self.connection.dialect.name == "postgresql":
+            metadata = []
         else:
             tree = sqlglot.parse_one(executable, read="tsql")
             for table in tree.find_all(sqlglot.exp.Table):
@@ -115,18 +120,23 @@ class GuardedExecutor:
             self.prepare(sql)
             return {"ok": True, "validation_ms": (time.perf_counter() - started) * 1000}
         except Exception as exc:
-            return {"ok": False, "error": str(exc)[:400], "error_type": "validation_error", "validation_ms": (time.perf_counter() - started) * 1000}
+            error = "SQL không hợp lệ hoặc vượt policy bảng/cột/hàm" if self.policy.dialect == "postgres" else str(exc)[:400]
+            return {"ok": False, "error": error, "error_type": "validation_error", "validation_ms": (time.perf_counter() - started) * 1000}
 
     def execute(self, sql):
         started = time.perf_counter()
         try:
             # Kiểm tra lại mọi lần thực thi, kể cả lookup và SQL vừa sửa lỗi.
             executable, params, sources, metadata = self.prepare(sql)
-            logger.info("ERP SQL tenant=%s sql=%s", self.policy.tenant_id, executable)
-            with self.connection.execute(text(executable), params) as cursor:
+            with read_transaction(self.connection), self.connection.execute(text(executable), params) as cursor:
                 names = list(cursor.keys())
                 if not all(names) or len(set(names)) != len(names):
                     raise ValueError("Các cột kết quả phải có tên khác nhau; hãy đặt alias")
+                if self.connection.dialect.name == "postgresql":
+                    import psycopg
+                    metadata = [{"name": d.name, "system_type_name":
+                        psycopg.adapters.types[d.type_code].name if psycopg.adapters.types.get(d.type_code) else f"oid:{d.type_code}"}
+                        for d in cursor.cursor.description]
                 rows = cursor.fetchmany(self.max_rows + 1)
             logger.info("ERP SQL completed rows=%s truncated=%s elapsed_ms=%.1f",
                         min(len(rows), self.max_rows), len(rows) > self.max_rows,
@@ -135,26 +145,38 @@ class GuardedExecutor:
             return {"ok": True, "columns": names, "column_types": [types.get(n, "unknown") for n in names],
                 "rows": [list(row) for row in rows[:self.max_rows]], "row_count": min(len(rows), self.max_rows),
                 "truncated": len(rows) > self.max_rows, "source_tables": sources,
+                "source_columns": self.policy.query_columns(sql),
+                "conditions": self.policy.query_conditions(sql, sources),
                 "db_ms": (time.perf_counter() - started) * 1000}
         except Exception as exc:
-            logger.warning("ERP SQL failed tenant=%s error=%s", self.policy.tenant_id, str(exc)[:400])
-            return {"ok": False, "error": str(exc)[:400], "error_type": "execution_error", "db_ms": (time.perf_counter() - started) * 1000}
+            code = getattr(getattr(exc, "orig", exc), "sqlstate", None)
+            logger.warning("ERP SQL failed tenant=%s kind=%s", self.policy.tenant_id, type(exc).__name__)
+            error_type = "timeout" if code == "57014" else "execution_error"
+            error = ("Truy vấn vượt thời gian cho phép" if error_type == "timeout" else
+                     "Không thực thi được SQL; kiểm tra kiểu dữ liệu và policy") if self.policy.dialect == "postgres" else str(exc)[:400]
+            return {"ok": False, "error": error, "error_type": error_type, "db_ms": (time.perf_counter() - started) * 1000}
 
 
 def run_discovery(question, *, principal, client=None, connection=None, store=None) -> QueryResult:
-    cfg = get_settings()
     # Không chạm DB/schema/model khi chưa xác định được danh tính và quyền.
     if principal.access is None or not principal.user_id or type(principal.tenant_id) is not int or principal.access.tenant_id != principal.tenant_id:
         raise ToolError("Cần xác định tài khoản và tenant ERP hợp lệ trước khi truy vấn dữ liệu")
     if connection is None:
         with get_sql_engine().connect() as conn:
             return run_discovery(question, principal=principal, client=client, connection=conn, store=store)
+    with read_transaction(connection):
+        return _run_connected(question, principal=principal, client=client, connection=connection, store=store)
+
+
+def _run_connected(question, *, principal, client, connection, store):
+    cfg = get_settings()
     snapshot = (store or get_schema_store()).refresh(connection)
-    policy = SQLPolicy(snapshot, cfg.erp_sql_policy_file, principal, connection=connection)
-    catalog = AuthorizedCatalog(snapshot, policy, cfg.erp_semantic_file)
+    policy_path = cfg.erp_postgres_policy_file if snapshot["database"]["dialect"] == "postgresql" else cfg.erp_sql_policy_file
+    policy = SQLPolicy(snapshot, policy_path, principal, connection=connection)
+    catalog = AuthorizedCatalog(snapshot, policy, cfg.erp_postgres_semantic_file if policy.dialect == "postgres" else cfg.erp_semantic_file)
     executor = GuardedExecutor(connection, policy, cfg.erp_text2sql_max_rows)
     catalog.executor = executor
-    prompt = SYSTEM + "\nToday: " + time.strftime("%Y-%m-%d") + "\nAUTHORIZED_SCHEMA:\n"
+    prompt = SYSTEM.replace("T-SQL", "PostgreSQL" if policy.dialect == "postgres" else "T-SQL") + "\nToday: " + time.strftime("%Y-%m-%d") + "\nAUTHORIZED_SCHEMA:\n"
     import json
     prompt += json.dumps(list(catalog.tables.values()), ensure_ascii=False)
     def generate(model_client):
@@ -190,7 +212,10 @@ def run_discovery(question, *, principal, client=None, connection=None, store=No
         columns=[QueryColumn(name=n, data_type=t) for n, t in zip(result["columns"], result["column_types"])],
         rows=result["rows"], row_count=result["row_count"], truncated=result["truncated"],
         schema_version=catalog.schema_version, policy_version=policy.version, semantic_version=catalog.semantic_version,
-        source_tables=result["source_tables"], warnings=warnings)
+        source_tables=result["source_tables"], source_columns=result.get("source_columns", []),
+        conditions=result.get("conditions", []),
+        result_status="preview" if result["truncated"] else "empty" if result["row_count"] == 0 else "complete",
+        warnings=warnings + (["Không có dòng phù hợp; không tự diễn giải thành số 0."] if result["row_count"] == 0 else []))
 
 
 async def query_erp(question: str) -> QueryResult:
@@ -206,7 +231,8 @@ async def watch_schema():
         try:
             def refresh():
                 with get_sql_engine().connect() as connection:
-                    get_schema_store().refresh(connection)
+                    with read_transaction(connection):
+                        get_schema_store().refresh(connection)
             await anyio.to_thread.run_sync(refresh)
         except Exception:
             logger.warning("Chưa cập nhật được schema ERP; sẽ thử lại ở chu kỳ tiếp theo")

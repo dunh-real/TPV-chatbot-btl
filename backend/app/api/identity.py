@@ -121,7 +121,7 @@ async def _kem_quyen(principal):
     if not principal.user_id:
         return principal
     from app.core.config import get_settings
-    if get_settings().knowledge_sync_enabled:
+    if get_settings().knowledge_sync_enabled or get_settings().erp_database_url.startswith("postgresql"):
         import anyio
         from app.services.knowledge_db import find_access
         access = await anyio.to_thread.run_sync(lambda: find_access(principal.user_id, principal.tenant_id))

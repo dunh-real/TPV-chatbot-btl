@@ -10,8 +10,8 @@ Cập nhật: 08/12/2026 — Asia/Ho_Chi_Minh.
 |---|---|---|---|
 | A | Contract HTTP, danh tính, ngữ cảnh quyền | Đã triển khai local; sửa lỗi tại `be51cff` | BE kiểm tra contract và nghiệm thu trên môi trường tích hợp |
 | B | Ingest, cập nhật, xoá tài liệu và chuyển đổi ID | Đã triển khai code và test trên yuu; chưa nghiệm thu tài liệu BE thật | BE xác nhận contract và cung cấp file manifest thực trên MinIO dev |
-| C | Truy hồi kho BE theo whitelist, tách kho pháp luật | Có hàng rào chuyển tiếp từ A; chưa hoàn tất | B chuẩn hoá ID/metadata/collection; rà soát mọi đường đọc |
-| D | Text-to-SQL PostgreSQL chỉ đọc | Đã thử kết nối; chưa chuyển code | Chốt policy bảng/cột, tenant, PII và thay các phụ thuộc MSSQL |
+| C | Truy hồi kho BE theo whitelist, tách kho pháp luật | Đã triển khai local tại `bdbb670`; chưa deploy C | BE nghiệm thu whitelist, cache/history và policy nguồn luật |
+| D | Text-to-SQL PostgreSQL chỉ đọc | Đã triển khai local, kiểm thử PostgreSQL 18 tạm; chưa deploy D | BE xác nhận allowlist/chỉ tiêu, đối chiếu trên PostgreSQL đích |
 | E | Tổng hợp báo cáo từ file, kho và DB | A đã nối đầu vào; pipeline nhiều nguồn chưa có | B/C/D cung cấp công cụ và bằng chứng dùng được |
 | F | Tác vụ nền, tiến độ, nguồn và giao DOCX | Có nền cũ và snapshot từ A | Chốt trách nhiệm ghi trạng thái, API tiến độ và vòng đời file |
 
@@ -255,33 +255,60 @@ Selector access_level_ids/security_level_ids chỉ khớp khi metadata có ID t�
 
 Account read-only đã kết nối thành công từ server: login, transaction READ ONLY và SELECT không lấy bản ghi trên AI_KnowledgeDocuments. Kết quả này chưa chứng minh toàn bộ policy bảng/cột hoặc Text-to-SQL đã chạy.
 
-Code vẫn phụ thuộc MSSQL/T-SQL ở discovery, policy, driver và repository; ai_session còn bắt buộc mssql+aioodbc. Không thể chỉ đổi connection string. Whitelist tài liệu không cấp quyền truy vấn dữ liệu nhân sự/nghiệp vụ.
+Đã thêm nhánh PostgreSQL cho discovery/catalog/parser/generator/executor và session đọc ERP; giữ nhánh MSSQL cũ. Driver `psycopg[binary]` đã có từ B nên không đổi dependency/lockfile. Whitelist tài liệu không cấp quyền truy vấn dữ liệu nhân sự/nghiệp vụ; roles trong body không quyết định quyền SQL.
+
+Theo xác nhận của người dùng ngày 08/12/2026: giữ allowlist hiện tại, chờ BE xác nhận danh sách mới. PostgreSQL dùng `config/erp_sql_policy.postgres.json` và `config/erp_semantic.postgres.yaml`, không tự cấp quyền từ bảng/cột mới phản chiếu. Chỉ phản chiếu schema `public`; schema khác cần policy rõ ràng trước khi mở.
 
 ### Việc phải làm
 
-1. [ ] Thêm driver PostgreSQL, thống nhất dialect parser/generator/executor; xử lý quoted identifiers và metadata schema/quan hệ/catalog đúng PostgreSQL.
-2. [ ] Dùng allowlist bảng/cột và danh mục cấm PII do BE xác nhận, gồm số định danh/tài khoản ngân hàng/địa chỉ ở Hrm_EmployeeProfile và các bảng liên quan.
-3. [ ] Ép TenantId theo header đã xác thực trên mọi nguồn bảng có cột này, kể cả JOIN/CTE/subquery/lookup. Parameter binding; model không sửa được tenant/policy.
-4. [ ] Bảng không TenantId và host tenant NULL phải có policy riêng; không coi là công khai hoặc đọc mọi tenant.
-5. [ ] Kiểm một truy vấn đọc hợp lệ, chặn DML trong CTE, nhiều statement, DDL và hàm nguy hiểm. Chạy transaction READ ONLY, statement timeout, giới hạn dòng và số lần sửa SQL; account DB cũng chỉ đọc.
-6. [ ] Phân biệt lỗi, rỗng và dữ liệu bị cắt. Không diễn giải rỗng thành 0; không lập báo cáo đầy đủ từ preview bị cắt.
-7. [ ] Trả query_id, bảng/cột, điều kiện, số dòng và cảnh báo; chỉ trả SQL chuẩn hoá nếu contract cho phép, không lộ credentials/PII qua log/response.
-8. [ ] Rà soát các đường ghi DB còn tồn tại và chuyển trách nhiệm theo F; không chạy bằng account read-only rồi bỏ qua lỗi ghi.
-9. [ ] Giữ quyền bảng/cột theo policy đã xác nhận; roles từ body không tự mở quyền.
+1. [x] Thêm driver PostgreSQL, thống nhất dialect parser/generator/executor; xử lý quoted identifiers và metadata schema/quan hệ/catalog đúng PostgreSQL.
+2. [x] Giữ allowlist nghiệp vụ hiện tại; thêm denylist cột định danh, tài khoản ngân hàng, địa chỉ, thông tin liên hệ/lương và bảng xác thực. Denylist áp dụng sau quyền admin, có hiệu lực với alias/wildcard/CTE. Danh mục PII/chỉ tiêu đầy đủ vẫn chờ BE xác nhận; không coi là đã được BE nghiệm thu.
+3. [x] Ép TenantId theo header đã xác thực trên mọi nguồn bảng có cột này, kể cả JOIN/CTE/subquery/lookup. Parameter binding; model không sửa được tenant/policy.
+4. [x] Bảng không TenantId và host tenant NULL phải có policy riêng; không coi là công khai hoặc đọc mọi tenant.
+5. [x] Kiểm một truy vấn đọc hợp lệ, chặn DML trong CTE, nhiều statement, DDL và hàm nguy hiểm. Chạy transaction READ ONLY, statement timeout, giới hạn dòng và số lần sửa SQL; account DB cũng chỉ đọc.
+6. [x] Phân biệt lỗi, rỗng và dữ liệu bị cắt. Không diễn giải rỗng thành 0; không lập báo cáo đầy đủ từ preview bị cắt.
+7. [x] Trả query_id, bảng/cột, điều kiện, số dòng và cảnh báo; chỉ trả SQL chuẩn hoá nếu contract cho phép, không lộ credentials/PII qua log/response.
+8. [x] Đã rà soát và ghi rõ các đường ghi còn tồn tại ở mục dưới; việc thay bằng API BE thuộc F, chưa được coi là đã chuyển xong. Không dùng account PostgreSQL đọc để cấu hình AI_DATABASE_URL.
+9. [x] Giữ quyền bảng/cột theo policy đã xác nhận; roles từ body không tự mở quyền.
 
 ### File liên quan
 
 `services/erp_discovery.py`, `services/erp_sql_catalog.py`, `services/erp_sql_policy.py`, `services/text2sql/`, `db/erp_session.py`, `db/ai_session.py`, `db/ai_repository.py`, `db/erp_auth.py`, `db/ai_models.py`, `schemas/erp.py`, `tools/data.py`, `core/config.py`, `backend/pyproject.toml` và lockfile khi đổi dependencies.
 
-Tìm và thay SQL đặc thù như sp_getapplock, json_value/isjson, system views SQL Server, cú pháp hạn dòng và thời gian. Reflection không tự sửa SQL viết tay. Không bỏ hỗ trợ deployment cũ nếu còn được dùng mà chưa có phương án chuyển.
+### Cách chạy và hành vi hiện tại
+
+- Đặt `ERP_DATABASE_URL=postgresql+psycopg://...` bằng account BE chỉ có SELECT; có thể dùng cùng nguồn PostgreSQL với `KNOWLEDGE_DATABASE_URL`. Không ghi credentials thật vào Git. Restart backend sau khi đổi URL/policy.
+- `ERP_POSTGRES_POLICY_FILE` và `ERP_POSTGRES_SEMANTIC_FILE` chọn file mới; MSSQL vẫn dùng hai cấu hình cũ. Quyền chức năng/bảng/cột lấy từ account ERP đã xác minh, không từ roles request.
+- Engine PostgreSQL mặc định `default_transaction_read_only=on`; discovery/lookup/executor dùng `SET TRANSACTION READ ONLY`, `statement_timeout` theo `ERP_TEXT2SQL_QUERY_TIMEOUT`, lock timeout tối đa 5 giây; rollback khi kết thúc. Mỗi lần thử SQL có savepoint để phục hồi sau lỗi.
+- Mỗi bảng vật lý được bọc bằng SELECT chỉ chứa cột cho phép, WHERE TenantId bind từ principal đã xác thực. Tenant NULL không khớp tenant header; thiếu TenantId bị chặn. Projection dùng đúng quoted identifier trong catalog PostgreSQL. Cả literal của model và tenant đều bind qua tham số.
+- Một SELECT/UNION/CTE đọc hợp lệ; cấm DML trong CTE, DDL, nhiều statement, SELECT INTO, khóa FOR UPDATE, table function và hàm ngoài allowlist. Giới hạn dòng +1 để phát hiện cắt; số lần sửa/gọi tool giữ giới hạn cấu hình.
+- QueryResult thêm `source_columns`, `conditions`, `result_status=complete|empty|preview` bên cạnh query_id/bảng/số dòng/warnings. Conditions gồm tenant, row policy, WHERE/HAVING/JOIN; giá trị literal được ẩn. Không trả SQL thô hoặc tự bật quyền xem SQL. `complete` nghĩa là không bị cắt dòng, không chứng nhận chỉ tiêu đã đúng nghiệp vụ; empty không tự đổi thành 0.
+- Log SQL chỉ giữ query_id, tenant/user, loại lỗi và số lần gọi/sửa; không lưu câu hỏi, SQL, literal, dữ liệu trả về hoặc lỗi driver thô. Chẩn đoán lỗi PostgreSQL trả thông báo an toàn.
+
+### Các đường ghi còn phải chuyển ở Module F
+
+`db/ai_session.py` / `db/ai_repository.py` vẫn là kết nối ghi nghiệp vụ MSSQL cũ, có `sp_getapplock` và `json_value/isjson`. `services/task_queue.py`, `services/erp_tasks.py`, `services/ai_outputs.py`, `api/tasks.py` và các caller repository còn phụ thuộc ghi này. D không port các câu lệnh ghi sang PostgreSQL, không nuốt lỗi quyền ghi. Trên môi trường BE chỉ đọc giữ `AI_DATABASE_URL` trống; các flow phụ thuộc ghi cũ chưa được coi là sẵn sàng cho tới F. System views SQL Server chỉ còn chạy trong nhánh MSSQL của discovery/catalog.
+
 
 ### Kiểm thử và nghiệm thu
 
-Test đề xuất: `test_postgres_policy.py` và cập nhật test discovery/policy, chạy với PostgreSQL thử nghiệm.
+Bộ kiểm thử cuối: **502 passed** trên 22 file, gồm policy PostgreSQL, discovery/permissions, định danh, Modules A–C và workflow báo cáo. Có cảnh báo payload index của Qdrant in-memory; không có test failed.
 
-- [ ] JOIN/CTE/subquery/lookup giữ đúng tenant; hỏi tenant khác không đổi phạm vi.
-- [ ] Cột nhạy cảm bị chặn cả qua alias/wildcard/truy vấn lồng nhau.
-- [ ] DML/DDL/multiple statements bị chặn; READ ONLY và timeout có hiệu lực thật.
+Đã thêm `backend/tests/test_postgres_policy.py`: policy AST và tích hợp PostgreSQL **18** qua container local tạm; không tạo/sửa bảng BE. DB đích từng kiểm tra là 19.0, còn phải đối chiếu trên đích. Khi không có TEST_POSTGRES_URL, phần DB thật được skip rõ ràng.
+
+Lệnh từ thư mục `backend` (DB tạm phải tên `module_d`; fixture tạo/xóa bảng giả):
+
+```bash
+TEST_POSTGRES_URL='postgresql+psycopg://USER:PASSWORD@127.0.0.1:15439/module_d' \
+AI_DATABASE_URL='' ERP_DATABASE_URL='' ERP_SQL_LOG_DIR=/tmp/tpv-module-d-sql-logs \
+python -m pytest tests/test_postgres_policy.py tests/test_erp_discovery.py tests/test_erp_groups.py tests/test_erp_semantic.py -q
+```
+
+Không trỏ TEST_POSTGRES_URL vào BE/DB đang phục vụ. Kiểm thử local đã chứng minh READ ONLY/timeout cả engine và session async, phục hồi sau SQL lỗi, chống PII và tenant khác; sinh SQL từ model được giả lập để kiểm thử pipeline, chưa chạy LLM thật với dữ liệu BE.
+
+- [x] JOIN/CTE/subquery/lookup giữ đúng tenant; hỏi tenant khác không đổi phạm vi.
+- [x] Cột nhạy cảm bị chặn cả qua alias/wildcard/truy vấn lồng nhau.
+- [x] DML/DDL/multiple statements bị chặn; READ ONLY và timeout có hiệu lực thật.
 - [ ] Các chỉ tiêu mẫu khớp SQL đối chiếu, có điều kiện/kỳ/đơn vị rõ ràng.
 - [ ] Kiểm lại lỗi aggregate chưa được cấp bảng/cột và slide nguồn DB từng trả 502; không sửa bằng mở mọi bảng hoặc tắt policy.
 

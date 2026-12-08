@@ -67,6 +67,8 @@ class PolicyDocument(BaseModel):
     users: dict[str, dict[str, UserScope]] = {}
     # Cột nghiệp vụ bổ sung cho Admin; không tự mở bảng/cột mới từ schema.
     admin_columns: dict[str, list[str]] = {}
+    denied_columns: list[str] = []
+    denied_tables: list[str] = []
 
 
 class SQLPolicy:
@@ -78,6 +80,8 @@ class SQLPolicy:
         if type(principal.tenant_id) is not int or access.tenant_id != principal.tenant_id:
             raise ToolError("Tenant của tài khoản ERP không hợp lệ hoặc không khớp request")
         document = PolicyDocument.model_validate(json.loads(Path(path).read_text(encoding="utf-8")))
+        self.dialect = "postgres" if snapshot["database"]["dialect"] == "postgresql" else "tsql"
+        self.default_schema = "public" if self.dialect == "postgres" else "dbo"
         self.version = document.version + ":" + fingerprint(document.model_dump())[:16]
         self.tenant_id, self.tables, self.rules = principal.tenant_id, {}, {}
         self.group = None
@@ -103,10 +107,11 @@ class SQLPolicy:
         if any(t.scope != "tenant" for t in group.tables.values()):
             if connection is None:
                 raise ToolError("Cần kết nối ERP để xác định phạm vi nhân viên của tài khoản")
-            schema = "dbo." if connection.dialect.name == "mssql" else ""
-            rows = connection.execute(text(
-                f"SELECT Id, WorkDepartmentId FROM {schema}Dms_Employee "
-                "WHERE UserId=:uid AND TenantId=:tenant AND IsDeleted=0"),
+            employee_sql = ('SELECT "Id", "WorkDepartmentId" FROM "public"."Dms_Employee" '
+                'WHERE "UserId"=:uid AND "TenantId"=:tenant AND NOT "IsDeleted"') if self.dialect == "postgres" else (
+                "SELECT Id, WorkDepartmentId FROM " + ("dbo." if connection.dialect.name == "mssql" else "") +
+                "Dms_Employee WHERE UserId=:uid AND TenantId=:tenant AND IsDeleted=0")
+            rows = connection.execute(text(employee_sql),
                 {"uid": access.user_id, "tenant": self.tenant_id}).fetchmany(2)
             if len(rows) != 1:
                 raise ToolError("Tài khoản cần đúng một liên kết nhân viên ERP đang hoạt động trong tenant")
@@ -114,6 +119,7 @@ class SQLPolicy:
         user_scope = document.users.get(account_key)
         for name, rule in rules.items():
             key = name.lower()
+            if key in {n.lower() for n in document.denied_tables}:continue
             grouped = group.tables.get(name) if group else None
             if group and grouped is None:
                 continue
@@ -139,6 +145,7 @@ class SQLPolicy:
             for column, grants in rule.column_permissions.items():
                 if not grants or not any(access.has(g) for g in grants):
                     allowed.discard(column.lower())
+            allowed -= {c.lower() for c in document.denied_columns}
             table["columns"] = {c: info for c, info in table["columns"].items() if c in allowed}
             tenant = rule.tenant_column.lower()
             if tenant not in snapshot["tables"][key]["columns"] or not table["columns"]:
@@ -175,11 +182,51 @@ class SQLPolicy:
             self.schema.setdefault(info["schema"].lower(), {})[info["table"].lower()] = {
                 c: value["type"] for c, value in info["columns"].items()}
 
+    def _qualified_input(self, sql):
+        tree = sqlglot.parse_one(sql, read=self.dialect)
+        if self.dialect == "postgres":
+            for identifier in tree.find_all(exp.Identifier):
+                identifier.set("this", identifier.this.lower())
+        for scope in traverse_scope(tree):
+            for _, source in scope.selected_sources.values():
+                if isinstance(source, exp.Table) and not source.db:
+                    source.set("db", exp.to_identifier(self.default_schema))
+        return qualify(tree, dialect=self.dialect, schema=self.schema, validate_qualify_columns=True)
+
+    def query_columns(self, sql):
+        tree = self._qualified_input(sql)
+        result = set()
+        for scope in traverse_scope(tree):
+            for column in scope.columns:
+                entry = scope.selected_sources.get(column.table)
+                source = entry[1] if entry else None
+                if isinstance(source, exp.Table):
+                    key = f"{source.db}.{source.name}".lower()
+                    info = self.tables[key]
+                    if column.name.lower() in info["columns"]:
+                        result.add(info["name"] + "." + info["columns"][column.name.lower()]["name"])
+        return sorted(result)
+
+    def query_conditions(self, sql, sources):
+        tree = self._qualified_input(sql)
+        result = [name + "." + self.rules[name.lower()]["tenant_column"] + " = :__erp_tenant" for name in sources]
+        for name in sources:
+            result.extend(name + "." + column + " IN (:policy_values)" for column, _ in self.rules[name.lower()]["row_filters"])
+        # Provenance describes conditions without exposing literal values from the question.
+        for node in tree.walk():
+            node.comments = None
+        clauses = list(tree.find_all(exp.Where)) + list(tree.find_all(exp.Having))
+        clauses += [j.args["on"] for j in tree.find_all(exp.Join) if j.args.get("on") is not None]
+        for condition in clauses:
+            safe = condition.transform(lambda n: exp.Var(this=":value") if isinstance(n, (exp.Literal, exp.National)) else n)
+            result.append(safe.sql(dialect=self.dialect))
+        return result
+
     def predicate(self, key):
         rule = self.rules[key]
-        clauses = [exp.column(rule["tenant_column"]).eq(exp.Placeholder(this="__erp_tenant"))]
+        clauses = [exp.column(rule["tenant_column"], quoted=self.dialect == "postgres").eq(exp.Placeholder(this="__erp_tenant"))]
         for column, values in rule["row_filters"]:
-            clauses.append(exp.column(column).isin(*values) if values else exp.false())
+            clauses.append(exp.column(column, quoted=self.dialect == "postgres").isin(*values) if values else exp.false())
         return exp.and_(*clauses)
 
     def secure(self, sql: str, max_rows: int):
@@ -187,11 +234,11 @@ class SQLPolicy:
         try:
             if not isinstance(sql, str) or not sql.strip() or len(sql) > 64000:
                 raise ValueError("SQL rỗng hoặc quá dài")
-            trees = [t for t in sqlglot.parse(sql, read="tsql") if t is not None]
+            trees = [t for t in sqlglot.parse(sql, read=self.dialect) if t is not None]
             if len(trees) != 1 or not isinstance(trees[0], (exp.Select, exp.Union, exp.Intersect, exp.Except)):
                 raise ValueError("Chỉ chấp nhận một SELECT hoặc WITH ... SELECT")
             tree = trees[0]
-            for name in ("Insert", "Update", "Delete", "Merge", "Into", "Create", "Drop", "Alter", "Command", "Execute", "Lock", "Parameter", "Placeholder", "Hint", "WithTableHint", "Collate"):
+            for name in ("Insert", "Update", "Delete", "Merge", "Into", "Create", "Drop", "Alter", "Command", "Execute", "Lock", "Parameter", "Placeholder", "Hint", "WithTableHint", "Collate", "Copy", "Set", "Transaction", "Commit", "Rollback", "Grant", "Revoke", "Use", "Pragma"):
                 cls = getattr(exp, name, None)
                 if cls and tree.find(cls):
                     raise ValueError(f"Cấu trúc SQL bị cấm: {name}")
@@ -205,20 +252,29 @@ class SQLPolicy:
             for table in tree.find_all(exp.Table):
                 if not isinstance(table.this, exp.Identifier) or table.catalog:
                     raise ValueError("Không cho phép nguồn ngoài DB hoặc table function")
+            if self.dialect == "postgres":
+                # Qualify on canonical lowercase names; physical tables are wrapped below
+                # with projections from exact, quoted catalog identifiers.
+                for node in tree.walk():
+                    node.comments = None
+                for identifier in tree.find_all(exp.Identifier):
+                    identifier.set("this", identifier.this.lower())
             def physical_tables(query):
                 return [source for scope in traverse_scope(query) for _, source in scope.selected_sources.values() if isinstance(source, exp.Table)]
             for table in physical_tables(tree):
-                key = f"{table.db or 'dbo'}.{table.name}".lower()
+                key = f"{table.db or self.default_schema}.{table.name}".lower()
                 if key not in self.tables:
                     raise ValueError("Bảng nằm ngoài quyền truy cập")
                 table.set("db", exp.to_identifier(self.tables[key]["schema"]))
-            tree = qualify(tree, dialect="tsql", schema=self.schema, validate_qualify_columns=True)
+            tree = qualify(tree, dialect=self.dialect, schema=self.schema, validate_qualify_columns=True)
             sources = set()
             for table in physical_tables(tree):
                 key = f"{table.db}.{table.name}".lower()
                 info = self.tables[key]
                 sources.add(info["name"])
-                projection = exp.select(*[exp.column(c["name"], quoted=True) for c in info["columns"].values()])
+                projection = exp.select(*[(exp.column(c["name"], quoted=True).as_(key, quoted=True)
+                    if self.dialect == "postgres" else exp.column(c["name"], quoted=True))
+                    for key,c in info["columns"].items()])
                 projection = projection.from_(exp.Table(this=exp.to_identifier(info["table"], quoted=True), db=exp.to_identifier(info["schema"], quoted=True)))
                 table.replace(projection.where(self.predicate(key)).subquery(table.alias_or_name))
             if not sources:
@@ -231,6 +287,18 @@ class SQLPolicy:
                 tree.limit(min(int(count.this), max_rows + 1), copy=False)
             else:
                 tree.limit(max_rows + 1, copy=False)
+            if self.dialect == "postgres":
+                params = {"__erp_tenant": self.tenant_id}
+                def bind(node):
+                    if isinstance(node, exp.Placeholder):return exp.Var(this=":__erp_tenant")
+                    if isinstance(node, exp.Literal):
+                        key = f"__erp_value_{len(params)}"
+                        from decimal import Decimal
+                        params[key] = node.this if node.is_string else int(node.this) if node.is_int else Decimal(node.this)
+                        return exp.Var(this=":" + key)
+                    return node
+                secured = tree.transform(bind).sql(dialect="postgres")
+                return secured, secured, params, sorted(sources)
             tree = tree.transform(_chuoi_unicode)
             binding = tree.transform(lambda n: exp.Parameter(this=exp.Var(this="__erp_tenant")) if isinstance(n, exp.Placeholder) else n)
             return tree.sql(dialect="tsql"), binding.sql(dialect="tsql"), {"__erp_tenant": self.tenant_id}, sorted(sources)
