@@ -248,11 +248,13 @@ class ConversationMemory:
 
     async def get_history(self, conversation_id: str,
                           limit: int | None = None) -> list[dict[str, str]]:
+        from app.services.retrieval_scope import conversation_key
+        conversation_id=conversation_key(conversation_id)
         from app.db.ai_session import enabled, repository
         from app.core.runtime import test_mode
         if test_mode.get():
             return []
-        if enabled():
+        if enabled() and not get_settings().knowledge_sync_enabled:
             async with repository() as repo:
                 return await repo.history(conversation_id, limit or get_settings().history_max_turns)
         if not conversation_id:
@@ -271,11 +273,13 @@ class ConversationMemory:
 
     async def append_turns(self, conversation_id: str,
                            turns: list[tuple[str, str]]) -> None:
+        from app.services.retrieval_scope import conversation_key
+        conversation_id=conversation_key(conversation_id)
         from app.db.ai_session import enabled, repository
         from app.core.runtime import test_mode
         if test_mode.get():
             return
-        if enabled():
+        if enabled() and not get_settings().knowledge_sync_enabled:
             async with repository() as repo:
                 await repo.append_turns(conversation_id, turns)
             return
@@ -286,8 +290,10 @@ class ConversationMemory:
         await self.store.append_turns(conversation_id, turns)
 
     async def clear_history(self, conversation_id: str) -> None:
+        from app.services.retrieval_scope import conversation_key
+        conversation_id=conversation_key(conversation_id)
         from app.db.ai_session import enabled, repository
-        if enabled():
+        if enabled() and not get_settings().knowledge_sync_enabled:
             async with repository() as repo:
                 await repo.clear_history(conversation_id)
             return

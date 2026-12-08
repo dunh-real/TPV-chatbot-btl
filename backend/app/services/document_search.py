@@ -52,7 +52,7 @@ async def search_documents(request, exclude=()):
 
 async def _legal_candidates(doc_id, limit):
     from app.core.config import get_settings
-    if not get_settings().legal_versioning_enabled:
+    if get_settings().knowledge_sync_enabled or not get_settings().legal_versioning_enabled:
         return [], [], "disabled"
     from sqlalchemy import select, or_
     try:

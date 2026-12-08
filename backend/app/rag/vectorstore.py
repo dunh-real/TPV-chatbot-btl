@@ -55,9 +55,12 @@ def to_qdrant_sparse(sparse: SparseEmbedding) -> models.SparseVector:
 
 
 class QdrantVectorStore:
-    def __init__(self, settings: Settings | None = None, client: AsyncQdrantClient | None = None) -> None:
+    def __init__(self, settings: Settings | None = None, client: AsyncQdrantClient | None = None, scope_kind: str | None = None) -> None:
         self.settings = settings or get_settings()
         self.collection = self.settings.qdrant_collection
+        cfg=get_settings()
+        self.scope_kind=scope_kind or ('knowledge' if cfg.knowledge_sync_enabled and self.collection==cfg.knowledge_collection
+                                      else 'closed' if cfg.knowledge_sync_enabled else 'legacy')
         self._client = client or AsyncQdrantClient(
             url=self.settings.qdrant_url,
             api_key=self.settings.qdrant_api_key,
@@ -183,8 +186,13 @@ class QdrantVectorStore:
             wait=True,
         )
 
+    async def read_filter(self, query_filter=None):
+        from app.services.retrieval_scope import store_filter
+        return await store_filter(self,query_filter)
+
     async def count(self) -> int:
-        result = await self._client.count(self.collection, exact=True)
+        query=await self.read_filter() if self.scope_kind in {'knowledge','shared_legal','closed'} else None
+        result = await self._client.count(self.collection, count_filter=query, exact=True)
         return result.count
 
     async def document_summary(self, doc_id: str) -> dict[str, Any] | None:
@@ -192,6 +200,8 @@ class QdrantVectorStore:
         query_filter = models.Filter(must=[
             models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))
         ])
+        if self.scope_kind in {'knowledge','shared_legal','closed'}:
+            query_filter=await self.read_filter(query_filter)
         points, _ = await self._client.scroll(
             collection_name=self.collection, scroll_filter=query_filter, limit=1,
             with_payload=["doc_title", "source"], with_vectors=False,
@@ -208,7 +218,9 @@ class QdrantVectorStore:
     async def document_metadata(self, doc_ids: Sequence[str]) -> dict[str, dict]:
         """Metadata và số chunk hiện hành; không tải text/vector hoặc quét toàn kho."""
         from app.db.ai_session import enabled
-        if enabled() or get_settings().knowledge_sync_enabled:
+        if self.scope_kind in {'shared_legal','closed'}:
+            return await self.raw_document_metadata(doc_ids)
+        if enabled() or self.scope_kind=='knowledge':
             from app.services.ai_documents import document_metadata
             return await document_metadata(doc_ids)
         return await self.raw_document_metadata(doc_ids)
@@ -226,6 +238,8 @@ class QdrantVectorStore:
                     must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id)),
                           *([extra_filter] if extra_filter else [])],
                     must_not=[models.FieldCondition(key="latest", match=models.MatchValue(value=False))])
+                if self.scope_kind in {'knowledge','shared_legal','closed'}:
+                    query=await self.read_filter(query)
                 points, _ = await self.client.scroll(self.collection, scroll_filter=query,
                     limit=1, with_payload=fields, with_vectors=False)
                 if not points:
@@ -242,9 +256,9 @@ class QdrantVectorStore:
         người dùng muốn đọc lại nguyên văn bản chứ không phải tìm đoạn liên quan.
         """
         from app.db.ai_session import enabled
-        if enabled() and doc_id not in await self.document_metadata([doc_id]):
+        if self.scope_kind=='legacy' and enabled() and doc_id not in await self.document_metadata([doc_id]):
             return []
-        if enabled():
+        if self.scope_kind=='legacy' and enabled():
             from app.services.ai_documents import resolve_ids
             resolved = await resolve_ids([doc_id])
             if not resolved:
@@ -252,8 +266,7 @@ class QdrantVectorStore:
             doc_id = resolved[0]
         payloads: list[dict[str, Any]] = []
         offset = None
-        from app.services.ai_documents import restrict
-        scoped_filter = await restrict(models.Filter(must=[
+        scoped_filter = await self.read_filter(models.Filter(must=[
             models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]))
         while True:
             points, offset = await self._client.scroll(
@@ -274,8 +287,7 @@ class QdrantVectorStore:
 
     async def scroll_filtered(self, query_filter: models.Filter, limit: int = 256) -> list[dict[str, Any]]:
         """Payload (kèm text) của các chunk khớp bộ lọc, theo thứ tự trong file gốc."""
-        from app.services.ai_documents import restrict
-        query_filter = await restrict(query_filter)
+        query_filter = await self.read_filter(query_filter)
         points, _ = await self._client.scroll(collection_name=self.collection, scroll_filter=query_filter,
                                               limit=limit, with_payload=True, with_vectors=False)
         return sorted((dict(p.payload or {}) for p in points), key=lambda p: p.get("chunk_index", 0))
@@ -287,8 +299,12 @@ class QdrantVectorStore:
         collection rồi gộp, và chỉ lấy đúng vài trường payload cần cho danh sách
         chứ không kéo cả `text` về: trường đó là toàn bộ nội dung kho.
         """
+        if self.scope_kind=='closed':return []
+        if self.scope_kind=='knowledge':
+            from app.services.retrieval_scope import allowed_metadata
+            return [{"doc_id":key,**value} for key,value in allowed_metadata().items()]
         from app.db.ai_session import enabled, repository
-        if enabled():
+        if self.scope_kind=='legacy' and enabled():
             from app.services.ai_documents import metadata
             async with repository() as repo:
                 table = repo.table("KnowledgeDocuments")
@@ -297,10 +313,12 @@ class QdrantVectorStore:
             return [{"doc_id": f"sql:{row['Id']}",
                      **metadata(row)} for row in rows]
         docs: dict[str, dict[str, Any]] = {}
+        query=await self.read_filter() if self.scope_kind=='shared_legal' else None
         offset = None
         while True:
             points, offset = await self._client.scroll(
                 collection_name=self.collection,
+                scroll_filter=query,
                 limit=page_size,
                 offset=offset,
                 with_payload=["doc_id", "doc_title", "source", "doc_type", "ingested_at", "latest"],
@@ -330,6 +348,8 @@ class QdrantVectorStore:
     async def search_dense(
         self, vector: list[float], limit: int, query_filter: models.Filter | None = None
     ) -> list[models.ScoredPoint]:
+        if self.scope_kind in {'knowledge','shared_legal','closed'}:
+            query_filter=await self.read_filter(query_filter)
         response = await self._client.query_points(
             collection_name=self.collection,
             query=vector,
@@ -349,6 +369,8 @@ class QdrantVectorStore:
     ) -> list[models.ScoredPoint]:
         if not sparse.indices:
             return []
+        if self.scope_kind in {'knowledge','shared_legal','closed'}:
+            query_filter=await self.read_filter(query_filter)
         response = await self._client.query_points(
             collection_name=self.collection,
             query=to_qdrant_sparse(sparse),
@@ -371,6 +393,8 @@ class QdrantVectorStore:
         Dùng khi không cần biết rank của từng nhánh; mặc định pipeline QA dùng
         RRF phía client trong `app.rag.retrieval` để lấy được thông tin debug.
         """
+        if self.scope_kind in {'knowledge','shared_legal','closed'}:
+            query_filter=await self.read_filter(query_filter)
         prefetch = [
             models.Prefetch(query=embedding.dense, using=DENSE_VECTOR,
                             limit=branch_limit, filter=query_filter),
@@ -403,7 +427,7 @@ def build_filter(
     conditions: list[models.Condition] = []
     for key, values in (("doc_id", doc_ids), ("source", sources), ("doc_type", doc_types)):
         values = [v for v in (values or []) if v]
-        if values:
+        if values or (key == "doc_id" and doc_ids is not None and get_settings().knowledge_sync_enabled):
             conditions.append(
                 models.FieldCondition(key=key, match=models.MatchAny(any=list(values)))
             )
@@ -424,3 +448,18 @@ def get_vector_store() -> QdrantVectorStore:
     if _store is None or _store.collection != collection:
         _store = QdrantVectorStore(cfg.model_copy(update={"qdrant_collection": collection}))
     return _store
+
+
+_legal_store = None
+
+
+def get_shared_legal_store():
+    global _legal_store
+    cfg=get_settings()
+    name=cfg.shared_legal_collection
+    if not name or name in {cfg.knowledge_collection,cfg.qdrant_conversation_collection}:
+        from app.services.integration_errors import IntegrationError
+        raise IntegrationError('CONFIG_INVALID','Cần collection pháp luật riêng đã cấu hình',503)
+    if _legal_store is None or _legal_store.collection!=name:
+        _legal_store=QdrantVectorStore(cfg.model_copy(update={'qdrant_collection':name}),scope_kind='shared_legal')
+    return _legal_store

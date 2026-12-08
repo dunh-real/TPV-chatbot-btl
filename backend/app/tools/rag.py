@@ -59,6 +59,8 @@ async def search_documents(
 
     return {
         "query": query,
+        "coverage": "ranked_chunks_only",
+        "warnings": ["Kết quả là các đoạn phù hợp nhất; không dùng để suy ra tổng toàn kho."],
         "document_type": document_type or "",
         "count": len(result.chunks),
         "hits": [
@@ -93,8 +95,12 @@ async def get_document(document_id: str, max_chars: int | None = None) -> dict[s
     # Sổ văn bản biết số ký hiệu, ngày tháng, file gốc; kho vector biết nội dung.
     record = None
     try:
+        if cfg.knowledge_sync_enabled:
+            raise LookupError("Kho BE không dùng sổ văn bản di sản")
         repo = DocumentRepository()
         record = await repo.get(document_id) or await repo.get_by_doc_id(document_id)
+    except LookupError:
+        pass
     except Exception as exc:  # noqa: BLE001 - mất CSDL thì vẫn đọc được nội dung từ kho
         logger.warning("Không tra được sổ văn bản: %s", exc)
 
@@ -140,3 +146,16 @@ async def get_document(document_id: str, max_chars: int | None = None) -> dict[s
         "truncated": truncated,
         "snippet": _snippet(text),
     }
+
+
+async def search_shared_legal(query: str, top_n: int = 5):
+    """Explicit optional source, never mixed into the BE whitelist/collection."""
+    from app.rag.vectorstore import get_shared_legal_store
+    from app.rag.retrieval import HybridRetriever
+    from app.services.retrieval_scope import legal_filter
+    legal_filter()  # Check policy before even opening the legal collection.
+    store=get_shared_legal_store()
+    result=await HybridRetriever(store=store).retrieve(query=query,top_n=min(max(top_n,1),20))
+    return {"source_kind":"shared_legal","coverage":"ranked_chunks_only", "hits":[
+        {"doc_id":c.doc_id,"doc_title":c.doc_title,"text":c.text,"section":c.section,
+         "source":c.payload.get('source','')} for c in result.chunks]}

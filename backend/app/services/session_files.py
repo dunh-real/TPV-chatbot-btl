@@ -32,8 +32,10 @@ PREFIX = "chat:files:"
 GIOI_HAN = 10  # nhớ tối đa 10 tài liệu gần nhất mỗi hội thoại
 
 
-def _key(conversation_id: str) -> str:
-    return f"{PREFIX}{conversation_id}"
+def _key(conversation_id: str) -> str | None:
+    from app.services.retrieval_scope import conversation_key
+    scoped = conversation_key(conversation_id)
+    return f"{PREFIX}{scoped}" if scoped else None
 
 
 # Câu chữ trỏ tới một tài liệu đã có, chứ không phải một nguồn số liệu nào khác.
@@ -60,6 +62,7 @@ async def ghi_nho(conversation_id: str, file_id: str, ten: str = "") -> None:
         return
     cache = get_cache()
     key = _key(conversation_id)
+    if key is None:return
     hien_co = await cache.get_json(key) or []
     hien_co = [f for f in hien_co if f.get("file_id") != file_id]
     hien_co.insert(0, {
@@ -78,7 +81,8 @@ async def danh_sach(conversation_id: str) -> list[dict]:
     from app.core.runtime import test_mode
     if test_mode.get() or not conversation_id:
         return []
-    return await get_cache().get_json(_key(conversation_id)) or []
+    key = _key(conversation_id)
+    return (await get_cache().get_json(key) or []) if key else []
 
 
 async def moi_nhat(conversation_id: str) -> str:
@@ -88,8 +92,9 @@ async def moi_nhat(conversation_id: str) -> str:
 
 
 async def quen_het(conversation_id: str) -> None:
-    if conversation_id:
-        await get_cache().set_json(_key(conversation_id), [], ttl=1)
+    key = _key(conversation_id)
+    if key:
+        await get_cache().set_json(key, [], ttl=1)
 
 
 async def file_cho_yeu_cau(conversation_id: str, request: str, file_id: str) -> str:

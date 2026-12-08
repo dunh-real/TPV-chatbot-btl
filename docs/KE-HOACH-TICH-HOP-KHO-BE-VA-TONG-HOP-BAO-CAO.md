@@ -214,33 +214,40 @@ Kết quả: **254 test local passed**, **80 test Module A/B trên Linux yuu pas
 
 Quyền tài liệu do BE tính theo kho, chủ sở hữu, nhóm, folder, độ mật, trạng thái và các quy tắc cấp/chặn. AI nhận whitelist tại thời điểm hỏi; roles chỉ là ngữ cảnh. Đổi quyền không cập nhật vector; đổi metadata hoặc chuyển kho thì BE gửi upsert.
 
-A đã giữ phạm vi request và thêm filter chuyển tiếp. Còn phải thay SQL ACL/AiServerDocId cũ, nhánh OR kho luật và rà soát các đường đọc. Không coi A đã hoàn tất kiểm quyền ở mọi API.
+Đã triển khai ở local khi `KNOWLEDGE_SYNC_ENABLED=true`: filter trung tâm tại `services/retrieval_scope.py`, bắt buộc tenant + whitelist + cặp doc_id/generation đang công bố. Không dùng SQL ACL/AiServerDocId hay OR kho luật trong luồng này. Chưa nghiệm thu HTTP đầu cuối với BE hoặc triển khai bản C lên server.
 
 ### Việc phải làm
 
-1. [ ] Có một nơi xây filter bắt buộc: collection kho BE + tenant + whitelist erp_doc_id, dùng chung RAG và tổng hợp.
-2. [ ] Áp filter trước dense/lexical/BM25 search, candidate fetch, đọc tài liệu trực tiếp, metadata, chunk kề, parent expansion và mindmap liên quan.
-3. [ ] Bộ lọc do model/user chọn thêm chỉ được AND; danh sách user chọn phải nằm trong whitelist. Rỗng luôn đóng quyền; không dựa vào hành vi build_filter cũ bỏ qua danh sách rỗng.
-4. [ ] Bỏ phụ thuộc SQL tính quyền ở luồng kho BE mới; giữ quyền chức năng riêng. Chỉ xoá `partition_access.py` khi không còn caller cần dùng.
-5. [ ] Tách store/tool kho luật và policy riêng; không OR kho luật vào filter kho BE để mở phạm vi.
-6. [ ] Rà soát history/cache/citation cũ khi chuyển/xoá/thu hồi quyền. Whitelist mới không tự xoá nội dung đã lưu trong hội thoại.
-7. [ ] Không coi top-k chunk là toàn bộ dữ liệu cho thống kê; chuyển sang nguồn đầy đủ hoặc nêu phạm vi thực sự đã lấy.
+1. [x] Có một nơi xây filter bắt buộc: collection kho BE + tenant + whitelist erp_doc_id, dùng chung RAG và tổng hợp.
+2. [x] Áp filter trước dense/lexical/BM25 search, candidate fetch, đọc tài liệu trực tiếp, metadata, chunk kề, parent expansion và mindmap liên quan.
+3. [x] Bộ lọc do model/user chọn thêm chỉ được AND; danh sách user chọn phải nằm trong whitelist. Rỗng luôn đóng quyền; không dựa vào hành vi build_filter cũ bỏ qua danh sách rỗng.
+4. [x] Bỏ phụ thuộc SQL tính quyền ở luồng kho BE mới; giữ quyền chức năng riêng. Chỉ xoá `partition_access.py` khi không còn caller cần dùng.
+5. [x] Tách store/tool kho luật và policy riêng; không OR kho luật vào filter kho BE để mở phạm vi.
+6. [x] Rà soát history/cache/citation cũ khi chuyển/xoá/thu hồi quyền. Whitelist mới không tự xoá nội dung đã lưu trong hội thoại.
+7. [x] Không coi top-k chunk là toàn bộ dữ liệu cho thống kê; chuyển sang nguồn đầy đủ hoặc nêu phạm vi thực sự đã lấy.
 
 ### File liên quan
 
 `rag/vectorstore.py`, `rag/retrieval.py`, `tools/rag.py`, `services/document_search.py`, `services/ai_documents.py`, `services/vector_metadata.py`, `services/partition_access.py`, `agents/nodes/qa.py`, `agents/nodes/toolloop.py`, `api/mindmap.py` và các caller đọc tài liệu.
 
-Có thể thêm `services/retrieval_scope.py` nếu cần tách xây filter khỏi `core/request_context.py` đang quản lý biên HTTP.
+Đã thêm `services/retrieval_scope.py`. Lịch sử hội thoại, file tạm theo session, cache rewrite và mindmap được gắn với user + tenant + whitelist/metadata selector + generation. Khi phạm vi thay đổi, dữ liệu cache cũ không được dùng lại; nội dung cũ trên đĩa chưa tự xóa vật lý. History dạng text do caller gửi bị bỏ qua trong chế độ BE vì chưa có provenance để kiểm quyền.
+
+Kho luật chỉ mở bằng `SHARED_LEGAL_SEARCH_ENABLED=true` và `SHARED_LEGAL_COLLECTION` riêng, có quyền chức năng `Ai.AiChatbot`; tool `search_shared_legal` chỉ đọc payload đã xác minh `knowledge_scope=shared_legal`, `legal_index_status=ready`, không có `document_id` ERP. Mặc định tắt. Shortcut SQL luật trong RAG BE bị vô hiệu hóa.
+
+Các GET đọc trực tiếp không có whitelist sẽ đóng quyền trong chế độ mới. BE cần dùng luồng truyền doc_ids hiện có; nếu cần GET metadata/full text/mindmap riêng thì phải chốt cơ chế chuyển whitelist tin cậy cho endpoint đó, không tự coi ID trên URL là được phép.
+
+Selector access_level_ids/security_level_ids chỉ khớp khi metadata có ID tương ứng; sự kiện BE hiện gửi mã thì không suy diễn mã thành ID. Cần thống nhất contract nếu BE dùng hai selector này.
 
 ### Kiểm thử và nghiệm thu
 
-Test đề xuất: `test_retrieval_scope.py`, test toolloop/search/metadata thực tế với Qdrant thử nghiệm.
+Đã thêm `backend/tests/test_retrieval_scope.py` với Qdrant in-memory thật (không mock kết quả search), chạy cùng bộ hồi quy A/B, toolloop, API và nguồn đính kèm. Chưa kiểm hiệu năng/index với Qdrant server.
 
-- [ ] Whitelist A không trả B, user/role/tool không mở rộng được; thiếu/rỗng không tìm toàn kho.
-- [ ] Cùng doc ID khác tenant không khớp; kiểm cả read trực tiếp/metadata/chunk mở rộng.
-- [ ] BE đổi whitelist là truy hồi mới đổi ngay mà không sửa payload Qdrant.
-- [ ] RAG và tổng hợp dùng đúng một collection BE; kho luật áp policy riêng.
-- [ ] History/cache tuân theo chính sách thu hồi quyền được BE xác nhận.
+- [x] Whitelist A không trả B, user/role/tool không mở rộng được; thiếu/rỗng không tìm toàn kho.
+- [x] Cùng doc ID khác tenant không khớp; kiểm cả read trực tiếp/metadata/chunk mở rộng.
+- [x] BE đổi whitelist là truy hồi mới đổi ngay mà không sửa payload Qdrant.
+- [x] RAG và tổng hợp dùng đúng một collection BE; kho luật áp policy riêng.
+- [x] Cache/history không dùng lại khi thay scope/generation; mindmap cũ không đọc được sau thu hồi.
+- [ ] BE xác nhận chính sách bỏ history caller và reset hội thoại/file tạm khi whitelist đổi; nghiệm thu HTTP với dữ liệu thực.
 
 ## 5. Module D — Text-to-SQL PostgreSQL chỉ đọc
 

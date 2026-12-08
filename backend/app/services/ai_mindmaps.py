@@ -1,10 +1,18 @@
 """Lưu/đọc sơ đồ tư duy trên SQL khi bật kết nối AI; giữ JSON cho chế độ cũ."""
 import json
+import hashlib
+from app.core.config import get_settings
 
 from app.db.ai_repository import dumps, now
 from app.db.ai_session import enabled, repository
 from app.documents.mindmap import count_nodes
 from app.services import mindmap_store
+
+
+def _knowledge_key(doc_id):
+    from app.services.retrieval_scope import allowed_metadata, fingerprint
+    if doc_id not in allowed_metadata([doc_id]):return None
+    return hashlib.sha256((fingerprint()+':'+doc_id).encode()).hexdigest()
 
 
 def record(row):
@@ -13,6 +21,9 @@ def record(row):
 
 
 async def load(doc_id):
+    if get_settings().knowledge_sync_enabled:
+        key=_knowledge_key(doc_id)
+        return mindmap_store.load(key) if key else None
     if not enabled():
         return mindmap_store.load(doc_id)
     async with repository() as repo:
@@ -22,6 +33,10 @@ async def load(doc_id):
 
 
 async def save(doc_id, tree, meta=None):
+    if get_settings().knowledge_sync_enabled:
+        key=_knowledge_key(doc_id)
+        if key is None:raise PermissionError("Không được đọc nguồn của sơ đồ")
+        return mindmap_store.save(key,tree,{**(meta or {}),'doc_id':doc_id})
     if not enabled():
         return mindmap_store.save(doc_id, tree, meta)
     async with repository() as repo:
@@ -38,6 +53,14 @@ async def save(doc_id, tree, meta=None):
 
 
 async def list_all():
+    if get_settings().knowledge_sync_enabled:
+        from app.services.retrieval_scope import allowed_metadata
+        records=[]
+        for doc in allowed_metadata():
+            item=await load(doc)
+            if item:records.append({'doc_id':doc,'doc_title':item.get('doc_title',''),
+                'node_count':count_nodes(item['tree']),'saved_at':item['saved_at']})
+        return records
     if not enabled():
         return mindmap_store.list_all()
     async with repository() as repo:
@@ -47,6 +70,9 @@ async def list_all():
 
 
 async def delete(doc_id):
+    if get_settings().knowledge_sync_enabled:
+        key=_knowledge_key(doc_id)
+        return mindmap_store.delete(key) if key else False
     if not enabled():
         return mindmap_store.delete(doc_id)
     async with repository() as repo:

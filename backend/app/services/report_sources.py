@@ -27,7 +27,7 @@ class ReportSource:
         collection = self.cfg.report_source_collection or self.cfg.qdrant_collection + "_report_sources"
         if collection in {self.cfg.qdrant_collection, self.cfg.qdrant_conversation_collection}:
             raise IntegrationError("CONFIG_INVALID", "Chỉ mục nguồn phải tách khỏi kho và hội thoại", 422)
-        self.store = QdrantVectorStore(self.cfg.model_copy(update={"qdrant_collection": collection}))
+        self.store = QdrantVectorStore(self.cfg.model_copy(update={"qdrant_collection": collection}), scope_kind="temporary")
         self.doc_id = ""
         self.reused = False
         self.count = 0

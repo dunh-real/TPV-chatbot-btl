@@ -229,28 +229,13 @@ async def serve():
 
 
 def retrieval_filter(query_filter=None):
-    from app.core.runtime import be_request
-    context = be_request.get()
-    from app.core.context import current_principal
-    tenant = context.tenant_id if context else current_principal().tenant_id
-    active = KnowledgeState().active(tenant,context.doc_ids if context else [])
-    generations = [row['generation'] for row in active]
-    terms = [models.FieldCondition(key='generation',match=models.MatchAny(any=generations)),
-             models.FieldCondition(key='tenant_id',match=models.MatchValue(value=tenant if tenant is not None else -1)),
-             models.FieldCondition(key='erp_doc_id',match=models.MatchAny(any=[int(r['doc'][4:]) for r in active]))]
-    if query_filter is not None:
-        terms.append(query_filter)
-    from app.services.vector_metadata import restrict
-    return restrict(models.Filter(must=terms))
+    from app.services.retrieval_scope import knowledge_filter
+    return knowledge_filter(query_filter)
 
 
 def document_metadata(ids):
-    from app.core.runtime import be_request
-    context = be_request.get()
-    if context is None:
-        return {}
-    return {row['doc']:{**json.loads(row['metadata']),'chunk_count':row['chunk_count']} for row in
-            KnowledgeState().active(context.tenant_id,set(ids)&set(context.doc_ids))}
+    from app.services.retrieval_scope import allowed_metadata
+    return allowed_metadata(ids)
 
 
 async def collect_orphans(state, store, tenant):

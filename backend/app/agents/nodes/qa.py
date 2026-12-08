@@ -121,7 +121,9 @@ async def rewrite_query_node(state: QAState) -> dict[str, Any]:
 
     history_text = format_history(history, cfg.query_rewrite_history_turns)
     cache = get_cache()
-    key = cache_key("rewrite", question, history_text, str(cfg.query_rewrite_max_variants))
+    from app.services.retrieval_scope import fingerprint
+    scope_key = fingerprint() if cfg.knowledge_sync_enabled else "legacy"
+    key = cache_key("rewrite", question, history_text, str(cfg.query_rewrite_max_variants),scope_key)
     if (cached := await cache.get_json(key)) is not None:
         return {
             "standalone_query": cached.get("standalone_query", question),

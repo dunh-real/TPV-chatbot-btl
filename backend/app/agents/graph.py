@@ -137,8 +137,11 @@ async def build_initial_state(
     persist_history: bool = True,
 ) -> QAState:
     conversation_id = conversation_id or str(uuid.uuid4())
+    from app.services.retrieval_scope import safe_history
     if history is None:
         history = await get_memory().get_history(conversation_id) if load_history and persist_history else []
+    else:
+        history = safe_history(history)
     state: QAState = {
         "question": question,
         "conversation_id": conversation_id,
@@ -464,7 +467,8 @@ async def run_aggregate_workflow(
     allowed = list(context.doc_ids) if context else list(doc_ids or [])
     if context and doc_ids is not None:
         allowed = [key for key in doc_ids if key in context.doc_ids]
-    state: AggregateState = {"request": request, "history": history or [],
+    from app.services.retrieval_scope import safe_history
+    state: AggregateState = {"request": request, "history": safe_history(history or []),
                              "inputs": inputs or {}, "doc_ids": allowed, "file_id": file_id,
                              "user_id": context.user_id if context else None,
                              "tenant_id": context.tenant_id if context else None,

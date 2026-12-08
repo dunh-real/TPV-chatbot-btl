@@ -83,7 +83,7 @@ async def pack(session, legal_id: str) -> DocSnapshots:
 
 
 async def on_ingest(text: str, doc_id: str, source: str) -> IngestOutcome | None:
-    if not get_settings().legal_versioning_enabled:
+    if get_settings().knowledge_sync_enabled or not get_settings().legal_versioning_enabled:
         return None
     from app.db.session import session_scope
     from app.legal import service, tracking
@@ -184,7 +184,7 @@ async def _ly_do_khong_hieu_luc(session, doc, path: str, as_of: date) -> str:
 
 
 async def prepare_query(question: str, base_filter: models.Filter | None) -> QueryPlan | None:
-    if not get_settings().legal_versioning_enabled:
+    if get_settings().knowledge_sync_enabled or not get_settings().legal_versioning_enabled:
         return None
     from app.db.models import LegalAction
     from app.db.session import session_scope
@@ -251,7 +251,7 @@ async def record_answer(state: dict[str, Any], answer: str, citations: list[dict
     if test_mode.get():
         return None
     cfg = get_settings()
-    if not cfg.legal_versioning_enabled or not answer or not citations:
+    if cfg.knowledge_sync_enabled or not cfg.legal_versioning_enabled or not answer or not citations:
         return None
     from app.db.session import session_scope
     from app.legal import tracking

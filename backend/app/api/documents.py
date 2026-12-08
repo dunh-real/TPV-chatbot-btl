@@ -585,7 +585,7 @@ async def list_documents(
 
 
 async def _legal_info(doc_ids: list[str]) -> dict[str, dict]:
-    if not get_settings().legal_versioning_enabled or not doc_ids:
+    if get_settings().knowledge_sync_enabled or not get_settings().legal_versioning_enabled or not doc_ids:
         return {}
     try:
         from sqlalchemy import select
@@ -687,6 +687,6 @@ async def stats() -> CollectionStats:
     vectors += list((info.config.params.sparse_vectors or {}).keys())
     return CollectionStats(
         collection=store.collection,
-        points=info.points_count or 0,
+        points=(await store.count()) if get_settings().knowledge_sync_enabled else info.points_count or 0,
         vectors=vectors,
     )

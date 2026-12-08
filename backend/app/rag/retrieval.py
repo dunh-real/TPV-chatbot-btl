@@ -195,7 +195,7 @@ class HybridRetriever:
     ) -> tuple[list[FusedHit], dict[str, int], dict[str, float]]:
         """Chạy 3 nhánh cho mọi biến thể truy vấn rồi gộp bằng RRF."""
         from app.services.ai_documents import restrict
-        query_filter = await restrict(query_filter)
+        query_filter = await self.store.read_filter(query_filter) if hasattr(self.store, 'read_filter') else await restrict(query_filter)
         cfg = get_settings() if agent_config.get() else self.settings
         branch_limit = branch_limit or cfg.retrieval_branch_limit
         top_k = top_k or cfg.rrf_top_k
@@ -385,6 +385,6 @@ _retriever: HybridRetriever | None = None
 
 def get_retriever() -> HybridRetriever:
     global _retriever
-    if _retriever is None:
+    if _retriever is None or _retriever.store.collection != get_vector_store().collection:
         _retriever = HybridRetriever()
     return _retriever

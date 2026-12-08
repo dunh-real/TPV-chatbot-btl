@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     admin_model_hosts: list[str] = ["localhost", "127.0.0.1"]
     agent_config_dir: str = "./data/agent_configs"
     metadata_filter_required: bool = False
+    shared_legal_search_enabled: bool = False
+    shared_legal_collection: str = ""  # Explicit separate collection; no fallback to BE.
     knowledge_sync_enabled: bool = False
     knowledge_collection: str = "tpv_knowledge"
     knowledge_state_path: str = "./data/knowledge_sync.sqlite3"

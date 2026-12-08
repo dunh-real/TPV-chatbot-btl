@@ -9,13 +9,16 @@ from app.tools import data as data_tools
 from app.tools.base import ToolError, ToolSpec
 from app.tools.document import analyze_document, generate_docx
 from app.tools.presentation import generate_presentation
-from app.tools.rag import get_document, search_documents
+from app.tools.rag import get_document, search_documents, search_shared_legal
 from app.tools.templates import get_template
 
 logger = logging.getLogger(__name__)
 
 
 TOOLS: dict[str, ToolSpec] = {
+    "search_shared_legal": ToolSpec(name="search_shared_legal",
+        description="Tìm riêng kho pháp luật chung khi chính sách máy chủ cho phép; không phải kho BE",
+        parameters={"query":"câu hỏi pháp luật, bắt buộc", "top_n":"số đoạn phù hợp"},func=search_shared_legal),
     # --- tra cứu tài liệu (workflow 1) ---
     "search_documents": ToolSpec(
         name="search_documents",
@@ -76,9 +79,14 @@ TOOLS: dict[str, ToolSpec] = {
 }
 
 
+def _available(name):
+    from app.core.config import get_settings
+    return name!='search_shared_legal' or get_settings().shared_legal_search_enabled
+
+
 def tool_schemas(names: list[str] | None = None) -> list[dict[str, Any]]:
     """Schema gửi cho model ở trường `tools` của API chat completions."""
-    return [TOOLS[n].to_json_schema() for n in (names or TOOLS) if n in TOOLS]
+    return [TOOLS[n].to_json_schema() for n in (names or TOOLS) if n in TOOLS and _available(n)]
 
 
 def is_side_effect(name: str) -> bool:
@@ -87,12 +95,12 @@ def is_side_effect(name: str) -> bool:
 
 
 def tool_names() -> list[str]:
-    return list(TOOLS)
+    return [n for n in TOOLS if _available(n)]
 
 
 def describe_tools(names: list[str] | None = None) -> str:
     """Mô tả tool để nhúng vào prompt."""
-    specs = [TOOLS[n] for n in (names or TOOLS) if n in TOOLS]
+    specs = [TOOLS[n] for n in (names or TOOLS) if n in TOOLS and _available(n)]
     return "\n".join(spec.describe() for spec in specs)
 
 
@@ -101,7 +109,7 @@ def catalog() -> list[dict[str, Any]]:
     return [
         {"name": spec.name, "description": spec.description,
          "parameters": spec.parameters, "reads_database": spec.needs_session or name in data_tools.TOOLS}
-        for name, spec in TOOLS.items()
+        for name, spec in TOOLS.items() if _available(name)
     ]
 
 
@@ -117,7 +125,7 @@ def _plain(result: Any) -> Any:
 async def call_tool(name: str, **kwargs: Any) -> Any:
     """Gọi tool theo tên. Tên lạ, tham số lạ đều bị chặn tại đây."""
     spec = TOOLS.get(name)
-    if spec is None:
+    if spec is None or not _available(name):
         raise ToolError(f"Không có công cụ tên {name!r}. Chỉ dùng được: {', '.join(TOOLS)}")
 
     resolved = {k: v for k, v in kwargs.items() if k not in spec.aliases}

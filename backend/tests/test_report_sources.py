@@ -20,8 +20,8 @@ async def source_env(tmp_path, monkeypatch):
         report_source_collection='private_sources', dense_vector_size=2))
     client = AsyncQdrantClient(':memory:')
     stores = []
-    def store(settings):
-        result = QdrantVectorStore(settings, client=client)
+    def store(settings, **kwargs):
+        result = QdrantVectorStore(settings, client=client, **kwargs)
         result.close = AsyncMock()
         stores.append(result)
         return result
