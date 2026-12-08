@@ -479,11 +479,12 @@
   <div class="drawer-body">
     <label class="field"><span>API base URL</span><input type="text" id="apiBase" placeholder="http://localhost:8080" /></label>
     <label class="field"><span>Token API nghiệp vụ (X-Access-Token)</span><input type="password" id="apiAccessToken" autocomplete="off" placeholder="Nhập token môi trường test" /></label>
-    <label class="field"><span>Đăng nhập với tài khoản (demo)</span>
-      <select id="userPicker"><option value="">— không chọn (dùng mặc định backend) —</option></select>
+    <label class="field"><span>User ID (X-User-Id)</span><input type="text" id="manualUserId" inputmode="numeric" placeholder="Nhập ID tài khoản BE, ví dụ 3" /><em>Chế độ BE yêu cầu User ID và Tenant ID. Quyền được xác minh từ PostgreSQL.</em></label>
+    <label class="field"><span>Tài khoản đã xác minh</span>
+      <select id="userPicker"><option value="">— chưa chọn tài khoản —</option></select>
       <em id="userPickerNote">Quyền đọc từ ERP: AbpUsers → AbpUserRoles → AbpPermissions. Chọn người nào thì hệ thống dùng đúng tenant và quyền của người đó.</em></label>
-    <label class="field"><span>Thuê bao (X-Tenant-Id)</span><input type="text" id="tenantId" inputmode="numeric" placeholder="bỏ trống = mặc định của backend" />
-      <em>Số liệu ERP luôn bị giới hạn trong đúng một thuê bao. Bỏ trống thì backend dùng ERP_TENANT_ID trong .env.</em></label>
+    <label class="field"><span>Thuê bao (X-Tenant-Id)</span><input type="text" id="tenantId" inputmode="numeric" placeholder="Nhập Tenant ID, ví dụ 2" />
+      <em>Chế độ BE bắt buộc Tenant ID khớp với tài khoản, không lấy mặc định từ .env.</em></label>
     <label class="field"><span>Mã đơn vị mặc định</span><input type="text" id="prefUnit" placeholder="VD: DV01" /></label>
     <h3 class="drawer-sub">Inputs mặc định cho agent</h3>
     <p class="muted sm">Người ký, chức vụ, số ký hiệu… gửi kèm mọi yêu cầu soạn/tổng hợp.</p>

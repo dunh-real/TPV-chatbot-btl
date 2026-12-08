@@ -242,10 +242,18 @@ async def accounts() -> dict:
     from app.services.access import list_demo_accounts
 
     principal = current_principal()
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        access=principal.access
+        items=[] if access is None else [dict(user_id=access.user_id,user_name=access.user_name,
+            display_name=access.display_name,roles=list(access.role_names),is_admin=access.is_static_admin,
+            permission_count=len(access.permissions))]
+    else:
+        items=await list_demo_accounts(principal.tenant_id)
     return {
         "tenant_id": principal.tenant_id,
         "current_user_id": principal.user_id,
-        "accounts": await list_demo_accounts(principal.tenant_id),
+        "accounts": items,
     }
 
 

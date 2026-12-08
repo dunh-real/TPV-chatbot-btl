@@ -2457,8 +2457,13 @@
   async function napDanhSachTaiKhoan() {
     var sel = $('#userPicker');
     if (!sel) return;
+    if (!API.getUser() || !API.getTenant()) {
+      $('#userPickerNote').textContent = 'Nhập User ID và Tenant ID trước để xác minh tài khoản.';
+      return;
+    }
     try {
       var d = await API.accounts();
+      while (sel.options.length > 1) sel.remove(1);
       var dang = API.getUser();
       d.accounts.forEach(function (a) {
         var o = el('option', { value: String(a.user_id) }, moTaTaiKhoan(a));
@@ -2475,10 +2480,20 @@
 
   $('#userPicker') && $('#userPicker').addEventListener('change', function () {
     var v = API.setUser(this.value);
+    $('#manualUserId').value = v;
     toolsCache = null;
     pollHealth();
     var nhan = this.options[this.selectedIndex].textContent;
     toast(v ? 'Đang dùng danh tính: ' + nhan : 'Bỏ chọn tài khoản, dùng mặc định backend', 'ok');
+  });
+  $('#manualUserId').value = API.getUser();
+  $('#manualUserId').addEventListener('change', function () {
+    var value = this.value.trim();
+    if (!/^[1-9][0-9]*$/.test(value)) { toast('User ID phải là số nguyên dương', 'err'); return; }
+    API.setUser(value);
+    toolsCache = null;
+    napDanhSachTaiKhoan();
+    pollHealth();
   });
   napDanhSachTaiKhoan();
 
@@ -2488,6 +2503,7 @@
   $('#tenantId').addEventListener('change', function () {
     var v = API.setTenant(this.value);
     this.value = v;
+    napDanhSachTaiKhoan();
     toolsCache = null;
     pollHealth();
     toast(v ? 'Đang xem số liệu thuê bao ' + v : 'Dùng thuê bao mặc định của backend', 'ok');
