@@ -265,7 +265,7 @@
       <div class="panel">
         <div class="panel-inner">
           <h2 class="panel-title">Tổng hợp báo cáo nhiều đơn vị</h2>
-          <p class="panel-sub">Data tool tính sẵn mọi con số (value/prev/delta/%); biểu đồ do code vẽ; LLM chỉ viết nhận xét.</p>
+          <p class="panel-sub">AI chọn nguồn phù hợp, đối chiếu bằng chứng và tạo báo cáo có nguồn. Phạm vi kho tài liệu do BE cấp quyền.</p>
           <label class="field">
             <span>Yêu cầu</span>
             <textarea id="aggRequest" rows="3">Tổng hợp báo cáo nhân sự và trang thiết bị tháng 8</textarea>
@@ -275,6 +275,10 @@
             <div class="kv-list" id="aggInputs"></div>
             <button class="ghost-btn sm" id="aggAddInput">+ Thêm trường</button>
           </div>
+          <label class="field">
+            <span>File đính kèm (không bắt buộc, tối đa 20 MB)</span>
+            <input type="file" id="aggFile" accept=".pdf,.docx,.txt,.md,.xlsx,.csv,.pptx,.png,.jpg,.jpeg">
+          </label>
           <button class="primary-btn" id="aggRun">Tổng hợp</button>
         </div>
       </div>

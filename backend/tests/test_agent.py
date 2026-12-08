@@ -33,6 +33,7 @@ class _Settings:
     """Chỉ những trường mà tầng lưu trữ đọc tới."""
 
     def __init__(self, base) -> None:
+        self.knowledge_sync_enabled = False
         self.upload_dir = str(base / "uploads")
         self.output_dir = str(base / "output")
 
@@ -362,7 +363,7 @@ async def test_agent_giao_viec_cho_dung_workflow_va_gom_file(agent_env, monkeypa
     output = tmp_path / "BC_TONGHOP_2026-08.docx"
     output.write_bytes(b"docx")
 
-    async def _aggregate(request, inputs=None, history=None):
+    async def _aggregate(request, inputs=None, history=None, doc_ids=None, file_id=""):
         return {"params": {"ky": "2026-08"}, "output_path": str(output),
                 "validation": {"status": "passed"}, "assumptions": [],
                 "data": {"reporting": {"units_total": 2, "units_reported": 1,
@@ -418,7 +419,7 @@ async def test_model_da_chac_y_dinh_thi_lam_viec_du_co_kem_cau_hoi(agent_env, mo
 
     goi = []
 
-    async def _aggregate(request, inputs=None, history=None):
+    async def _aggregate(request, inputs=None, history=None, doc_ids=None, file_id=""):
         goi.append(request)
         return {"params": {"ky": "2026-08"}, "output_path": "", "data": {}}
 
@@ -575,7 +576,7 @@ async def test_hai_buoc_doc_lap_chay_that_su_song_song(agent_env, monkeypatch):
     dang_chay = 0
     chong_lan = False
 
-    async def _cham(request, inputs=None, history=None):
+    async def _cham(request, inputs=None, history=None, doc_ids=None, file_id=""):
         nonlocal dang_chay, chong_lan
         dang_chay += 1
         await anyio.sleep(0.05)
@@ -599,7 +600,7 @@ async def test_buoc_phu_thuoc_nhan_duoc_boi_canh_cua_buoc_truoc(agent_env, monke
         depends={"s2": ["s1"]},
         requests={"s1": "tổng hợp nhân sự tháng 8/2026", "s2": "làm slide từ số liệu đó"}))
 
-    async def _aggregate(request, inputs=None, history=None):
+    async def _aggregate(request, inputs=None, history=None, doc_ids=None, file_id=""):
         return {"params": {"ky": "2026-08", "ma_don_vi": ["DV01"]}, "output_path": "",
                 "data": {}}
 
@@ -625,7 +626,7 @@ async def test_gom_file_cua_moi_buoc_chu_khong_chi_buoc_cuoi(agent_env, monkeypa
     docx.write_bytes(b"docx")
     pptx.write_bytes(b"pptx")
 
-    async def _aggregate(request, inputs=None, history=None):
+    async def _aggregate(request, inputs=None, history=None, doc_ids=None, file_id=""):
         return {"params": {"ky": "2026-08"}, "output_path": str(docx), "data": {}}
 
     async def _presentation(request, inputs=None, history=None):
@@ -746,7 +747,7 @@ async def test_khong_ai_nghe_thi_phat_tien_trinh_la_lenh_rong(agent_env, monkeyp
 
     monkeypatch.setattr(graph_mod, "make_plan", _plan("report"))
 
-    async def _aggregate(request, inputs=None, history=None):
+    async def _aggregate(request, inputs=None, history=None, doc_ids=None, file_id=""):
         return {"params": {"ky": "2026-08"}, "output_path": "", "data": {}}
 
     monkeypatch.setattr(graph_mod, "run_aggregate_workflow", _aggregate)
@@ -763,7 +764,7 @@ async def test_phat_du_ke_hoach_va_vong_doi_tung_buoc(agent_env, monkeypatch):
     monkeypatch.setattr(graph_mod, "make_plan", _plan("report", "presentation",
                                                       depends={"s2": ["s1"]}))
 
-    async def _aggregate(request, inputs=None, history=None):
+    async def _aggregate(request, inputs=None, history=None, doc_ids=None, file_id=""):
         return {"params": {"ky": "2026-08"}, "output_path": "", "data": {}}
 
     async def _presentation(request, inputs=None, history=None):

@@ -23,7 +23,7 @@ from app.api.files import output_file_response
 
 @pytest.fixture
 async def env(tmp_path,monkeypatch):
-    cfg=Settings(_env_file=None,knowledge_sync_enabled=True,be_task_state_path=str(tmp_path/'jobs.sqlite3'),
+    cfg=Settings(_env_file=None,knowledge_sync_enabled=True,knowledge_state_path=str(tmp_path/'knowledge.sqlite3'),be_task_state_path=str(tmp_path/'jobs.sqlite3'),
         be_task_artifact_dir=str(tmp_path/'artifacts'),upload_dir=str(tmp_path/'uploads'),output_dir=str(tmp_path/'outputs'))
     for folder in (cfg.upload_dir,cfg.output_dir):Path(folder).mkdir()
     tok=runtime.runtime_settings.set(cfg);mode=runtime.test_mode.set(False)
@@ -81,6 +81,8 @@ async def test_inline_delivers_manifest_poll_download_ack_and_owner_isolation(en
 async def test_queue_restart_executes_with_saved_context_and_pinned_file(env,monkeypatch):
     cfg,context,who,client=env
     file=Path(cfg.upload_dir)/'input.txt';file.write_text('original')
+    from app.services.storage import register_upload,FileRef
+    register_upload(FileRef('upload:input.txt',file,'upload'))
     accepted=await client.post('/api/tasks',json={'kind':'Aggregate','parameters':{'request':'report','file_id':'upload:input.txt','doc_ids':['sql:17']}})
     assert accepted.status_code==202,accepted.text
     task_id=accepted.json()['task_id'];row=DeliveryState().claim()
@@ -185,6 +187,8 @@ async def test_scope_mismatch_and_function_permission_fail_closed(env):
 async def test_source_and_delete_output_never_fall_back_to_raw_file(env):
     cfg,_,_,client=env
     file=Path(cfg.upload_dir)/'input.txt';file.write_text('source')
+    from app.services.storage import register_upload,FileRef
+    register_upload(FileRef('upload:input.txt',file,'upload'))
     result=await export_function(cfg)('report',file_id='upload:input.txt')
     task=result['ai_task_id']
     response=await client.get(f'/api/tasks/{task}/source')

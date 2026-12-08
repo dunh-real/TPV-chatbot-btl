@@ -462,6 +462,10 @@ async def run_aggregate_workflow(
     doc_ids: list[str] | None = None,
     file_id: str = "",
 ) -> dict[str, Any]:
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        from app.services.report_research import run
+        return await run(request,inputs,doc_ids,file_id,history)
     from app.core.runtime import be_request
     context = be_request.get()
     allowed = list(context.doc_ids) if context else list(doc_ids or [])
@@ -650,7 +654,8 @@ async def plan_node(state: AgentState) -> dict[str, Any]:
     # thành thứ sẽ được chạy, nên sự kiện đúng dù kế hoạch tới từ LLM, từ đường
     # lùi từ khoá, hay từ một bản dựng sẵn trong test.
     progress.emit("plan", **plan.as_dict())
-    if plan.reason:
+    from app.core.config import get_settings
+    if plan.reason and not get_settings().knowledge_sync_enabled:
         progress.emit("thinking", text=plan.reason)
     return {
         "plan": plan.as_dict(),
@@ -747,8 +752,21 @@ async def report_branch(state: AgentState, request: str) -> dict[str, Any]:
     result = await run_aggregate_workflow(request, inputs=state.get("inputs", {}),
                                           history=state.get("history"), doc_ids=state.get("doc_ids"),
                                           file_id=state.get("file_id", ""))
-    return {"answer": _summarize_report(result), "result": result,
-            "error": result.get("error", "")}
+    answer=_summarize_report(result)
+    refs=[]
+    if result.get("final_answer"):
+        mapping={}
+        for ref in result.get("refs",[]):
+            if not ref.get("id"):continue
+            number=len(refs)+1;mapping[str(ref["id"])]=number
+            locator={k:v for k,v in ref.items() if k not in {"id","kind","text"}}
+            refs.append({"id":number,"kind":"du_lieu" if ref.get("kind")=="database" else "block",
+                "label":str(ref.get("doc_id") or ref.get("file_id") or ref.get("query_id") or "Nguồn báo cáo"),
+                "snippet":ref.get("text",""),"locator":locator})
+        import re
+        answer=re.sub(r"\[(s[0-9]+)\]",lambda m:"["+str(mapping[m[1]])+"]" if m[1] in mapping else m[0],answer)
+    return {"answer": answer, "result": result,"refs":refs,
+            "missing_input":result.get("missing_input",[]),"error": result.get("error", "")}
 
 
 async def presentation_branch(state: AgentState, request: str) -> dict[str, Any]:
@@ -1151,6 +1169,7 @@ def _summarize_draft(result: dict[str, Any]) -> str:
 
 
 def _summarize_report(result: dict[str, Any]) -> str:
+    if result.get("final_answer"):return result["final_answer"]
     if result.get("error"):
         return f"Không tổng hợp được báo cáo: {result['error']}"
 

@@ -228,13 +228,22 @@ def save_upload(source: bytes | bytearray | BinaryIO, filename: str, kind: Kind 
     Trùng tên thì ghi đè: người dùng gửi lại bản sửa của cùng một văn bản là tình
     huống thường gặp hơn nhiều so với hai văn bản khác nhau trùng tên.
     """
-    target = root(kind) / safe_name(filename)
+    name=safe_name(filename)
+    be_upload=kind=='upload' and getattr(get_settings(),'knowledge_sync_enabled',False)
+    if be_upload:
+        from uuid import uuid4
+        suffix=Path(name).suffix
+        stem=Path(name).stem[:_TEN_TOI_DA-len(suffix)-33]
+        name=stem+'_'+uuid4().hex+suffix
+    target = root(kind) / name
     if isinstance(source, (bytes, bytearray)):
         target.write_bytes(bytes(source))
     else:
         with target.open("wb") as buffer:
             shutil.copyfileobj(source, buffer)
-    return FileRef(file_id=make_file_id(kind, target.name), path=target, kind=kind)
+    ref=FileRef(file_id=make_file_id(kind, target.name), path=target, kind=kind)
+    if be_upload:register_upload(ref)
+    return ref
 
 
 def resolve(file_id: str, kinds: tuple[Kind, ...] = KINDS) -> FileRef:
@@ -289,3 +298,44 @@ def list_files(kind: Kind = "output") -> list[FileRef]:
         for path in sorted(root(kind).glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
         if path.is_file()
     ]
+
+
+def register_upload(ref: FileRef) -> None:
+    """Record ownership of BE temporary uploads without writing BE or MinIO."""
+    if not get_settings().knowledge_sync_enabled:return
+    import hashlib
+    import json
+    import os
+    from uuid import uuid4
+    from app.core.context import current_principal
+    principal=current_principal()
+    if ref.kind!='upload' or principal.tenant_id is None or not principal.user_id:
+        raise StorageError('Thiếu chủ sở hữu file upload')
+    directory=root('upload')/'.owners';directory.mkdir(mode=0o700,exist_ok=True)
+    key=hashlib.sha256(str(ref.path.resolve()).encode()).hexdigest()
+    temporary=directory/(uuid4().hex+'.tmp')
+    try:
+        with temporary.open('x',encoding='utf-8') as stream:
+            temporary.chmod(0o600)
+            json.dump({'tenant_id':principal.tenant_id,'user_id':str(principal.user_id)},stream)
+        os.replace(temporary,directory/(key+'.json'))
+    finally:temporary.unlink(missing_ok=True)
+
+
+def owned_upload(ref: FileRef) -> FileRef:
+    if not get_settings().knowledge_sync_enabled:return ref
+    import hashlib
+    import json
+    from app.core.context import current_principal
+    principal=current_principal();base=root('upload').resolve();path=ref.path.resolve()
+    if ref.kind!='upload' or not path.is_relative_to(base):raise StorageError('Không có file upload phù hợp')
+    parts=path.relative_to(base).parts
+    # Private immutable input copies created by Module F retain owner directories.
+    if len(parts)==4 and parts[:3]==('be_tasks',str(principal.tenant_id),str(principal.user_id)):
+        return ref
+    key=hashlib.sha256(str(path).encode()).hexdigest()
+    try:owner=json.loads((base/'.owners'/(key+'.json')).read_text(encoding='utf-8'))
+    except (OSError,ValueError):raise StorageError('File chưa có bằng chứng chủ sở hữu; hãy tải lại qua API upload') from None
+    if (owner.get('tenant_id'),owner.get('user_id'))!=(principal.tenant_id,str(principal.user_id)):
+        raise StorageError('Không có file upload phù hợp')
+    return ref

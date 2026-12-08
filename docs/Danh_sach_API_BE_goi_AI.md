@@ -80,7 +80,7 @@
 | POST | `/api/reports/draft` | Soạn nội dung báo cáo | `AiDraftAppService` |
 | POST | `/api/reports/aggregate` | Tổng hợp báo cáo đa nguồn | `AiReportAggregationAppService`, `AiStatisticsAppService`, `ReportSummaryAppService` |
 
-> Đang thống nhất (07/12): luồng tổng hợp mới, AI tự chọn nguồn (kho / CSDL / tệp), trả DOCX + danh sách nguồn, chạy nền theo `X-Erp-Task-Id`. Chờ đội AI gửi tài liệu API.
+> Phía AI đã triển khai local Modules E/F (08/12), chưa deploy/nghiệm thu BE: `/api/reports/aggregate` chạy đồng bộ; chạy nền bằng `POST /api/tasks` kind Aggregate, BE polling rồi tự ghi DB và kéo DOCX. `task_id` AI khác `erp_task_id` BE. Khi thiếu thông tin: `Cancelled` + `stage=needs_input`, không xuất file. Contract/giới hạn đầy đủ tại [kế hoạch Modules E/F](KE-HOACH-TICH-HOP-KHO-BE-VA-TONG-HOP-BAO-CAO.md#6-module-e--tổng-hợp-báo-cáo-từ-file-kho-và-db). Đây là thay đổi phía AI, chưa khẳng định caller BE đã chuyển.
 
 ### 2.6. Slide và sơ đồ tư duy
 

@@ -124,3 +124,13 @@ async def test_expiry_only_cleans_current_owner(source_env):
         async with report_sources.ReportSource(ref) as other:
             assert other.reused
     assert convert.call_count==3
+
+
+async def test_be_temporary_source_never_uploads_to_shared_minio(source_env,monkeypatch):
+    ref,cfg,*_=source_env
+    cfg.knowledge_sync_enabled=True
+    def deny(*args,**kwargs):raise AssertionError('BE MinIO is read-only')
+    monkeypatch.setattr(report_sources.ObjectStorage,'upload',deny)
+    with use_principal(Principal(94,'407')):
+        async with report_sources.ReportSource(ref) as source:
+            assert source.count==12

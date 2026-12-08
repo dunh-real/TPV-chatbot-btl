@@ -12,7 +12,7 @@ Cập nhật: 08/12/2026 — Asia/Ho_Chi_Minh.
 | B | Ingest, cập nhật, xoá tài liệu và chuyển đổi ID | Đã triển khai code và test trên yuu; chưa nghiệm thu tài liệu BE thật | BE xác nhận contract và cung cấp file manifest thực trên MinIO dev |
 | C | Truy hồi kho BE theo whitelist, tách kho pháp luật | Đã triển khai local tại `bdbb670`; chưa deploy C | BE nghiệm thu whitelist, cache/history và policy nguồn luật |
 | D | Text-to-SQL PostgreSQL chỉ đọc | Đã triển khai local, kiểm thử PostgreSQL 18 tạm; chưa deploy D | BE xác nhận allowlist/chỉ tiêu, đối chiếu trên PostgreSQL đích |
-| E | Tổng hợp báo cáo từ file, kho và DB | A đã nối đầu vào; pipeline nhiều nguồn chưa có | B/C/D cung cấp công cụ và bằng chứng dùng được |
+| E | Tổng hợp báo cáo từ file, kho và DB | Đã triển khai local và nối worker F; chưa deploy | Nghiệm thu với LLM/task/schema/file BE thật; chốt mẫu, nhiều file và định nghĩa chỉ tiêu |
 | F | Tác vụ nền, tiến độ, nguồn và giao DOCX | Đã triển khai local; người dùng chọn polling, BE tự ghi DB | BE nghiệm thu contract, retention và snapshot quyền; chưa deploy |
 
 Thứ tự: xác nhận contract A → xây nền job cần cho B → B và C → D → E → hoàn thiện F → nghiệm thu và triển khai. Có thể làm D độc lập với B/C; E chỉ được bật nguồn nào đã sẵn sàng và được phép.
@@ -314,9 +314,11 @@ Không trỏ TEST_POSTGRES_URL vào BE/DB đang phục vụ. Kiểm thử local 
 
 ## 6. Module E — Tổng hợp báo cáo từ file, kho và DB
 
-### Contract và hiện trạng
+### Contract và điểm vào
 
-Giữ `POST /api/reports/aggregate`. JSON mẫu BE đã cung cấp:
+Đã triển khai local khi `KNOWLEDGE_SYNC_ENABLED=true`. Giữ `POST /api/reports/aggregate` đồng bộ; nhánh report của agent cũng gọi cùng workflow. Tác vụ nền dùng `POST /api/tasks` với kind Aggregate, worker F chạy đúng hàm này. Khi cờ BE tắt, đồ thị báo cáo cũ vẫn giữ nguyên.
+
+JSON mẫu BE được giữ, thêm file_id tùy chọn:
 
 ```json
 {
@@ -324,53 +326,70 @@ Giữ `POST /api/reports/aggregate`. JSON mẫu BE đã cung cấp:
   "user_id": 11,
   "tenant_id": 2,
   "roles": ["Quản lý dữ liệu"],
-  "doc_ids": ["sql:17", "sql:25", "sql:103"]
+  "doc_ids": ["sql:17", "sql:25", "sql:103"],
+  "file_id": ""
 }
 ```
 
-A đã nhận các trường này, thêm file_id/history và truyền vào state. File-only có thể thiếu doc_ids, khi đó kho BE đóng. BE chọn tài liệu cụ thể thì danh sách đã là phạm vi thu hẹp. Contract nhiều file còn cần chốt.
+File-only được thiếu doc_ids, khi đó kho đóng. Roles chỉ giúp model hiểu ngữ cảnh; không cấp nguồn SQL, kho hoặc luật. Chỉ hỗ trợ một file_id hiện tại; chưa tự thêm file_ids/multipart vào endpoint tổng hợp. History caller dạng text tiếp tục không đưa vào prompt BE theo C vì thiếu provenance.
 
-Hiện pipeline vẫn mặc định truy vấn ERP rồi dựng bảng Word; nhánh tài liệu cũ chuyên bảng kiểm kê thiết bị. Các biểu đồ/đối chiếu cũ không có đầu vào tương ứng ở nhánh ERP mới. Chưa có luồng tự kết hợp nhiều nguồn.
+### Luồng đã triển khai
 
-### Việc phải làm theo luồng xử lý
+1. [x] Xác minh nguồn khả dụng: file đính kèm, whitelist tài liệu, quyền bảng/cột ERP đã xác minh, cờ/quyền kho luật. Planner dùng JSON schema giới hạn, không tự truyền SQL hoặc sửa tenant/whitelist. Đọc trước mô tả/file preview để quyết định, không ép truy vấn DB khi file đủ.
+2. [x] Hiểu chủ đề/kỳ/phạm vi, hỏi bổ sung nếu thiếu thông tin quyết định. Không mặc định tháng trước. Kỳ, phạm vi và giả định được code gắn vào câu hỏi thực thi nguồn, đồng thời giữ yêu cầu gốc khi hỏi DB.
+3. [x] Nguồn kho dùng cùng collection C. Selector Common/Group/Personal và own_personal chỉ lọc hẹp từ metadata của whitelist. Đọc đầy đủ các chunk của danh sách được chọn nếu cần exhaustive; đối chiếu chunk_count hiện hành. Quá số tài liệu/chunk/characters thì yêu cầu thu hẹp, không âm thầm thay bằng top-k.
+4. [x] Tìm kho theo độ liên quan và tìm file dài luôn đánh dấu coverage partial. Yêu cầu rõ “toàn bộ/tất cả/tài liệu đã chọn” không được dùng ranked search thay cho đọc đủ. Phạm vi exhaustive chỉ là danh sách BE cấp, không chứng nhận toàn bộ dữ liệu ngoài whitelist.
+5. [x] File ngắn đọc toàn văn qua converter giữ bảng Markdown; PDF scan/ảnh dùng OCR hiện có. Chỉ ghi số trang khi converter có page_offsets, không gán mọi DOCX/TXT thành trang đầu. File dài tái dùng ReportSource theo tenant/user/file, có TTL; BE mode không upload lại file vào MinIO chỉ đọc.
+6. [x] Dữ liệu cấu trúc đi qua query_erp/Module D. Chặn preview bị cắt; truy vấn rỗng giữ trạng thái rỗng, không biến thành giá trị bằng không. Bảng được dựng trực tiếp từ toàn bộ QueryResult đã chấp nhận, không để model dựng lại ô/số.
+7. [x] Bằng chứng gắn id, nguồn file/doc/query, trang/mục/chunk/row. Fact DB neo đúng query-row-column. Fact văn bản bắt buộc quote nguyên văn chứa nhãn, số, đơn vị, đối tượng và kỳ; neo label → number → unit cùng dòng hoặc đúng cột/row Markdown. Không suy đoán dấu phân cách số mơ hồ.
+8. [x] Khử trùng fact cùng chỉ tiêu/đơn vị/đối tượng/kỳ/giá trị; số khác nhau được giữ và đánh dấu mâu thuẫn. Không tự ưu tiên DB hay tài liệu ký. Chưa rõ population của scalar SQL thì dùng nhãn phạm vi được cấp, không mạo nhận là toàn đơn vị.
+9. [x] Phép tính khai báo toán hạng bằng fact ID, code dùng Decimal; kiểm trùng, đơn vị/kỳ, xung đột, mẫu số không và nguồn. Không cộng chéo hai query/file cùng population; sum nhiều block chỉ chấp nhận cùng query/cột dữ liệu cấu trúc. Tỷ lệ/ phần trăm làm tròn sáu chữ số thập phân và công khai chính sách. Vẫn cần reviewer/BE đối chiếu định nghĩa nghiệp vụ và population.
+10. [x] Model viết prose không chứa số/phép tính; các con số được code dựng từ fact/calculation hoặc đoạn trích nguyên văn có citation. Kiểm citation thực, số không được ghép sang nhãn khác chỉ vì có xuất hiện ở đâu đó. Một lượt review độc lập kiểm nghĩa, phạm vi, mâu thuẫn và độ đủ trước xuất file; không coi model review là chứng minh hình thức tính đúng nghiệp vụ.
+11. [x] Tối đa hai vòng nghiên cứu, hai lượt soạn/sửa mỗi vòng và trần source calls. File chưa đủ có thể lập kế hoạch bổ sung DB/kho; không lặp vô hạn. Hết lượt/thiếu nguồn/vượt ngân sách thì hỏi bổ sung và không xuất DOCX giả hoàn tất.
+12. [x] final_answer và DOCX dựng từ cùng sections/bảng/nguồn đã kiểm; appendix có doc_id + trích dẫn và query_id + bảng/điều kiện. Không ghép toolloop rồi chờ model gọi tool xuất file. Trả coverage/source_plan/facts/calculations/warnings/validation và nối download_url của F.
+13. [x] Không đưa khối think vào nội dung/metadata báo cáo; JSON bị cắt token không được coi là phản hồi hoàn chỉnh. Agent BE không phát event thinking từ reason của planner; nhánh report hiển thị final answer và refs theo schema UI.
 
-1. [ ] Hiểu chủ đề, kỳ, phạm vi, chỉ tiêu; ghi giả định và truyền chúng thật sự vào truy vấn. Thiếu thông tin quyết định thì hỏi bổ sung.
-2. [ ] Lập kế hoạch công cụ theo nguồn được phép: file đính kèm, kho BE theo whitelist, DB theo policy, kho luật riêng khi được phép.
-3. [ ] Parse file/bảng/OCR và giữ trang/mục/đoạn trích. File đủ dữ liệu thì không ép gọi DB/kho.
-4. [ ] Thu thập tài liệu kho đủ cho yêu cầu tổng hợp; không dùng vài top-k chunk để kết luận tổng toàn kho.
-5. [ ] Truy vấn PostgreSQL cho dữ liệu cấu trúc/chỉ tiêu tổng hợp cần nguồn đầy đủ.
-6. [ ] Hợp nhất bằng chứng: khử trùng, phân biệt kỳ/đơn vị/phạm vi; không cộng đôi cùng dữ liệu từ file và DB.
-7. [ ] Tính tổng/tỷ lệ/chênh lệch bằng code/SQL, lưu nguồn toán hạng. Không chỉ kiểm con số có tình cờ xuất hiện ở đâu đó trong dữ liệu.
-8. [ ] Viết câu trả lời có nguồn, nêu thiếu dữ liệu và mâu thuẫn. Quy tắc ưu tiên DB hay tài liệu ký phải theo nghiệp vụ đã thống nhất.
-9. [ ] Kiểm số, phép tính, citation, độ đầy đủ và preview bị cắt; sửa giới hạn lượt hoặc báo rõ không đủ dữ liệu.
-10. [ ] Dựng DOCX từ cùng nội dung cuối đã kiểm tra. Xuất file là bước workflow tất định; tool generate_docx trong toolloop cũ đang bị chặn side effect nên không ghép nguyên loop rồi chờ tự xuất.
-11. [ ] Trả final answer, sections/bảng, nguồn, cảnh báo, validation và download_url theo F.
+### File tạm và giới hạn
 
-### File đính kèm
+- `POST /api/agent/upload` vẫn multipart với **ingest=false**, trả file_id. BE mode chỉ nhận kind upload. Không nạp file đính kèm vào collection tri thức B hay tạo bản ghi tài liệu BE.
+- Upload BE có tên UUID riêng và metadata ownership local trong upload_dir/.owners; nguồn của E/F phải đúng user + tenant. F giữ copy immutable để chạy nền/retry. File tạm cũ chưa có ownership cần upload lại; không nhận đoán chủ từ tên hoặc caller tự khai owner.
+- Phân loại định dạng theo converter hỗ trợ, giới hạn file 20 MiB, text trích xuất tối đa hai triệu ký tự. OCR/đọc bảng kế thừa chất lượng converter hiện có; chưa tuyên bố nhận diện mọi mẫu scan/bảng phức tạp.
+- Mặc định: đọc file ngắn đầy đủ tối đa 18.000 ký tự; tổng bằng chứng 30.000 ký tự/100 block; tối đa 10 tài liệu đọc đủ, 6 source calls; prompt có trần 70.000 ký tự. Cấu hình REPORT_RESEARCH_* ở .env.example. Vượt budget thì hỏi thu hẹp, không cắt dữ liệu mà vẫn ghi complete.
+- Báo cáo dùng bố cục DOCX chung. Mẫu BE cụ thể/luồng quản trị mẫu cũ vẫn cần contract đọc/mapping; chọn ma_template chưa hỗ trợ sẽ hỏi bổ sung, không mở lại engine ghi MSSQL hay âm thầm bỏ mẫu.
+- Giao diện local đã bỏ nguon_so_lieu=csdl cố định, có upload file không ingest và hiển thị câu hỏi bổ sung/cảnh báo. Whitelist kho vẫn phải do BE cung cấp; UI local không tự sinh ACL hay giả quyền kho cho user.
 
-- [ ] Giữ `POST /api/agent/upload` multipart, `ingest=false`, trả file_id; JSON yêu cầu báo cáo tham chiếu file đó.
-- [ ] Phân biệt truyền bytes (multipart) với quyết định nạp kho (ingest). Endpoint hiện mặc định ingest=true cho giao diện cũ nên BE phải gửi rõ false.
-- [ ] Kiểm file theo tenant/user, định dạng/kích thước; tái sử dụng ReportSource cho file dài, chỉ mục tạm có TTL.
-- [ ] Không tự lưu file tạm thành tài liệu kho hoặc tạo bản ghi BE. Tài liệu lâu dài phải qua vòng đời ingest B.
-- [ ] Nếu BE muốn file tạm cũng gửi object_key, chốt contract bổ sung trước; không đổi âm thầm đường multipart hiện có.
+### Nối vào tác vụ F
+
+```text
+BE → POST /api/tasks {kind: Aggregate, parameters: {...}}
+   → pin file + snapshot quyền + Queued
+   → worker khôi phục user/tenant/quyền
+   → E: plan → collect → bind facts → reconcile → compose/review → DOCX
+   → F: recheck quyền/task + fence lease → artifact/checksum → Completed
+BE → polling detail_url → result.final_answer/sections/sources/download_url
+   → tải file → lưu DB/file BE → ACK
+```
+
+Nếu cần hỏi thêm: `status=Cancelled`, `stage=needs_input`, `result.missing_input` / `clarification_questions` / `final_answer` được giữ để BE hiển thị; download_url rỗng. Đây là kết thúc lượt cần bổ sung, không phải lỗi server hay tự coi dữ liệu thiếu là không. BE tạo lượt yêu cầu mới sau câu trả lời của user; retry chỉ dành job Failed theo F. Chạy đồng bộ cũng trả các trường hỏi bổ sung qua AggregateResponse.
+
+F vẫn quản lý lease/heartbeat, replay, kiểm quyền bàn giao, retention và ACK; E không ghi PostgreSQL/AI_Tasks. Quyền nguồn trong job tiếp tục theo snapshot của F; BE phải kiểm ACL hiện tại trước giao lại cho user, chưa có callback hỏi lại ACL.
 
 ### File liên quan
 
-`schemas/reports.py`, `api/reports.py`, `agents/state.py`, `agents/graph.py`, `agents/nodes/report.py`, `agents/nodes/toolloop.py`, `agents/prompts.py`, `tools/registry.py`, `tools/rag.py`, `tools/data.py`.
+Mới: `schemas/report_research.py`, `services/report_research.py`, `backend/tests/test_report_research.py`.
 
-Tái sử dụng `services/report_sources.py`, `services/session_files.py`, `documents/parser.py`, `documents/verify.py`, `documents/docx_builder.py`, `agents/references.py`. Thêm đề xuất `agents/nodes/report_research.py` và schema bằng chứng. Planner chọn nghiệp vụ hiện có không thay thế planner chọn nguồn trong báo cáo.
-
-Nếu giữ giao diện local, sửa `frontend/js/app.js`, `frontend/js/api.js` để không ép nguồn csdl và hỗ trợ file/phạm vi theo contract.
+Sửa: `agents/graph.py`, `schemas/reports.py`, `services/report_sources.py`, `services/report_delivery.py`, `services/delivery_state.py`, `services/storage.py`, `services/llm.py`, `api/agent.py`, `core/config.py`, `.env.example`, `frontend/index.html`, `frontend/js/app.js` và test agent/F/source. Các test cũ được cập nhật mock cho tham số doc_ids/file_id và chế độ BE; không giảm kiểm quyền để test qua.
 
 ### Kiểm thử và nghiệm thu
 
-Test đề xuất: `test_report_research.py` và cập nhật test report_sources/toolloop/report.
+Đã chạy **669 test passed** trên 31 file, có PostgreSQL 18 local thật và Qdrant in-memory; sau khi bổ sung mục phạm vi nguồn trong DOCX, chạy lại **48 test E/F/nguồn đều pass**. Kiểm node --check frontend/js/app.js và git diff --check đạt. LLM được giả lập, chưa phải test chất lượng prompt với vLLM thật; không chỉnh cấu hình server hoặc đọc/ghi dữ liệu nghiệp vụ BE thật.
 
-- [ ] Chỉ file; chỉ kho; chỉ DB; kết hợp nhiều nguồn; file không đủ dữ liệu; nguồn lỗi/rỗng/bị cắt.
-- [ ] JSON mẫu BE không mất trường; whitelist được giữ tới công cụ thực tế.
-- [ ] Không cộng trùng; phép tính truy ngược được; không giả toàn bộ từ top-k.
-- [ ] Final answer và DOCX cùng số liệu/nguồn; có cảnh báo khi mâu thuẫn.
-- [ ] Không lẫn phần suy nghĩ Qwen vào câu trả lời/DOCX. Rà soát cả QA/agent SSE và đồng bộ model Agent BE với model phục vụ thật.
+- [x] Chỉ file, chỉ kho, chỉ DB, kết hợp file/DB, file chưa đủ cần truy vấn tiếp, lỗi/rỗng/preview, budget exhaustive và phạm vi kho cá nhân.
+- [x] Truy vấn PostgreSQL thật loại tenant khác, chạy E trong worker F, tạo DOCX thật, polling và tải bytes ZIP DOCX thành công.
+- [x] Citation giả, số không neo nhãn/đơn vị, reviewer bác nội dung, số mâu thuẫn, cộng trùng, đơn vị/kỳ, chia không và không dùng top-k làm tổng đầy đủ.
+- [x] Kiểm cùng nội dung sections trong final_answer và Word, nguồn không lộ đường dẫn local, ownership file sai user và tên file dài/trùng.
+- [ ] Đánh giá chất lượng nhiều chủ đề với LLM/vLLM thật, OCR/file/schema/TaskType thật của BE, tải/đồng thời và nghiệm thu các chỉ tiêu đã đối chiếu thủ công.
+- [ ] BE chốt contract nhiều file/mẫu, nguồn ưu tiên khi mâu thuẫn, nguồn hết quyền giữa job và retention theo F. Chưa deploy E/F lên server.
 
 ## 7. Module F — Tác vụ nền, tiến độ và giao DOCX
 
@@ -446,7 +465,7 @@ Các API đồng bộ `/api/reports/aggregate`, `/draft` và workflow có decora
 - Không giới hạn số lần tải trong TTL; lưu số lần yêu cầu tải, không coi là số lần nhận file thành công. ACK không gia hạn TTL. Worker dọn artifact hết hạn/đã xóa và bản sao chưa công bố bị bỏ lại sau crash; khi worker tắt thì download vẫn chặn TTL nhưng chưa dọn vật lý.
 - Job metadata, kết quả JSON và pinned inputs hiện giữ để retry; chưa có chính sách tự xóa toàn bộ job/input. BE cần chốt retention riêng trước production, không coi TTL artifact là đã xóa mọi dữ liệu job.
 - `scope_policy=request_snapshot`: dùng whitelist tại lúc hỏi cho một lượt chạy. Retry chỉ thu hẹp theo whitelist mới; quyền chức năng/account và task BE được tra lại. AI lưu fingerprint quyền ERP đã xác minh: nếu grant/deny/static-admin thay đổi thì chặn công bố/tải lại kết quả cũ, kể cả còn quyền chức năng báo cáo; retry tường minh dùng snapshot quyền mới. Fingerprint không thay thế ACL tài liệu theo nhóm/kho. AI chưa có API hỏi lại ACL tài liệu trong lúc job đang chạy/tải. BE phải kiểm quyền hiện tại trước khi giao báo cáo cho user; chính sách hủy/redact báo cáo khi quyền nguồn đổi vẫn cần BE xác nhận.
-- Module E chưa hoàn tất nên F không đồng nghĩa planner nhiều nguồn đã chạy. Các API quản trị mẫu/preview và workflow cần mẫu BE đã công bố còn cần contract đọc/mapping phù hợp; không bật lại engine ghi MSSQL để vượt qua giới hạn này.
+- Module E đã nối vào cùng workflow/worker F ở local; chưa nghiệm thu LLM/dữ liệu BE thật. Các API quản trị mẫu/preview và workflow cần mẫu BE đã công bố còn cần contract đọc/mapping phù hợp; không bật lại engine ghi MSSQL để vượt qua giới hạn này.
 - Chưa deploy F lên yuu/kien, chưa test LLM thật hoặc dữ liệu/task thật của BE. Không thay MinIO dev s3.tpvtech.vn hay cấu hình DB/secret server.
 
 ### File liên quan

@@ -193,7 +193,8 @@ class LLMClient:
 
         # Suy luận ăn hết hạn mức trước khi model kịp trả lời. Không nói rõ thì lỗi
         # nổi lên thành "không phân tích được JSON" và người đọc log đi tìm nhầm chỗ.
-        if not content and choice.get("finish_reason") == "length":
+        if choice.get("finish_reason") == "length" and (not content or (extra or {}).get("response_format")):
+            # A truncated JSON object must not be accepted as a complete research plan.
             raise LLMError(
                 "Model dùng hết token cho phần suy luận, chưa kịp trả lời. "
                 "Tác vụ phân loại/trích xuất nên gọi với thinking=False."

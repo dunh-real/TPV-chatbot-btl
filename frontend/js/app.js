@@ -1870,9 +1870,15 @@
     var box = $('#aggResult');
     if (data.error) box.appendChild(el('div', { class: 'card' }, '<div style="color:var(--err)">' + esc(data.error) + '</div>'));
 
+    if ((data.missing_input || []).length) {
+      box.appendChild(el('div', { class: 'card' }, '<div class="card-head"><h3>Cần bổ sung thông tin</h3></div>' + data.missing_input.map(function (q) { return '<p>' + esc(q) + '</p>'; }).join('')));
+      return;
+    }
+    if ((data.warnings || []).length) box.appendChild(el('div', { class: 'card' }, data.warnings.map(function (w) { return '<p>' + esc(w) + '</p>'; }).join('')));
+
     var meta = (data.params && data.params.ky ? '<span class="pill accent">kỳ ' + esc(data.params.ky) + '</span>' : '') +
       validationPill(data.validation) +
-      (data.has_discrepancy ? '<span class="pill warn">có chênh lệch</span>' : '<span class="pill ok">khớp số kiểm kê</span>') +
+      (data.has_discrepancy ? '<span class="pill warn">có chênh lệch</span>' : '') +
       (data.registered_as ? '<span class="pill info">sổ VB: ' + esc(data.registered_as) + '</span>' : '');
     box.appendChild(downloadCard('Báo cáo tổng hợp', data.download_url, (data.output_path || '').split('/').pop(), meta));
 
@@ -1915,17 +1921,18 @@
     runWorkflow({
       button: this,
       box: $('#aggResult'),
-      label: 'Đang gộp số liệu nhiều đơn vị từ CSDL, vẽ biểu đồ và đối chiếu file đã gửi…',
-      hint: { text: 'thường 20-40 giây', slowAfter: 45 },
-      call: function (signal) {
-        // Màn này CHỈ lấy số từ CSDL - chỉ CSDL mới có kỳ trước để so tăng/giảm.
-        // Nhánh đọc bảng trong báo cáo đơn vị (`nguon_so_lieu=tai_lieu`) vẫn còn
-        // ở backend cho ai gọi thẳng API; soạn từ tài liệu là việc của màn Soạn
-        // báo cáo.
-        var inputs = Object.assign({}, prefs.inputs, collectInputs('aggInputs'), {
-          nguon_so_lieu: 'csdl',
-        });
-        return API.aggregate({ request: request, inputs: inputs }, signal);
+      label: 'Đang chọn nguồn, kiểm tra bằng chứng và dựng báo cáo…',
+      hint: { text: 'tùy số nguồn và độ dài tài liệu', slowAfter: 60 },
+      call: async function (signal) {
+        var inputs = Object.assign({}, prefs.inputs, collectInputs('aggInputs'));
+        var body = { request: request, inputs: inputs };
+        var file = $('#aggFile').files[0];
+        if (file) {
+          if (file.size > 20 * 1024 * 1024) throw new Error('File vượt giới hạn 20 MB');
+          body.file_id = (await API.agentUpload(file, 'upload', false)).file_id;
+          if (signal.aborted) throw new DOMException('Đã hủy', 'AbortError');
+        }
+        return API.aggregate(body, signal);
       },
       render: renderAggregate,
     });

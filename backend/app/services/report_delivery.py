@@ -87,6 +87,7 @@ def pin_file(parameters):
     source=storage.resolve(file_id,kinds=('upload',))
     if source.kind!='upload' or not source.path.resolve().is_relative_to(Path(get_settings().upload_dir).resolve()):
         raise HTTPException(403,'Nguồn phải là file upload đã tiếp nhận')
+    storage.owned_upload(source)
     context,_=identity()
     folder=Path(get_settings().upload_dir)/'be_tasks'/str(context.tenant_id)/str(context.user_id)
     folder.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -136,7 +137,7 @@ def public(row,detail=False):
         artifact=db.execute('SELECT * FROM artifacts WHERE job=? AND deleted=0 AND expires>?',
                             (row['id'],time.time())).fetchone()
     result=json.loads(row['result']) if detail and row['result'] else None
-    if row['kind'] in {'Aggregate','Draft','Slide','File'} and not artifact:result=None
+    if row['status']=='Completed' and row['kind'] in {'Aggregate','Draft','Slide','File'} and not artifact:result=None
     if result is not None and not artifact:
         result={**result,'download_url':'','output_file_url':'','artifact':None}
     value=dict(id=row['id'],task_id=row['id'],erp_task_id=row['external'],kind=row['kind'],status=row['status'],
@@ -244,7 +245,14 @@ async def perform(row,function,args,kwargs):
             with collecting(progress):
                 result=await asyncio.wait_for(function(*args,**kwargs),get_settings().task_execution_timeout_seconds)
             if not isinstance(result,dict):raise ValueError('Workflow must return an object')
-            if result.get('error') or result.get('validation',{}).get('status')=='failed' or result.get('missing_input'):
+            if result.get('missing_input'):
+                await recheck_access(row,context,params)
+                output=clean(result)
+                output.update(ai_task_id=row['id'],erp_task_id=row['external'],download_url='',output_file_url='',artifact=None,
+                              scope_policy='request_snapshot')
+                state.finish(row,output,needs_input=True)
+                return output
+            if result.get('error') or result.get('validation',{}).get('status')=='failed':
                 raise ValueError('Workflow did not produce a validated result')
             if row['kind'] in {'Aggregate','Draft','Slide','File'} and not result.get('output_path'):
                 raise ValueError('Workflow did not produce an artifact')
@@ -255,14 +263,7 @@ async def perform(row,function,args,kwargs):
                 return value
             result=restore_ids(result)
             refs=sources(result,context,params)
-            from app.services.knowledge_db import find_access
-            access=await anyio.to_thread.run_sync(lambda:find_access(context.user_id,context.tenant_id))
-            if access is None or access.user_id!=context.user_id or access.tenant_id!=context.tenant_id:
-                raise PermissionError('Tài khoản không còn hợp lệ')
-            check_access_snapshot(params,access)
-            if not permitted(Principal(context.tenant_id,str(context.user_id),'be',access),row['kind']):
-                raise PermissionError('Quyền nghiệp vụ đã thay đổi')
-            await verify_external(context,row['kind'])
+            await recheck_access(row,context,params)
             state.progress(row,95,'exporting')
             artifact=await anyio.to_thread.run_sync(lambda:publish_artifact(row,result))
             output=clean(result)
@@ -422,3 +423,14 @@ async def source_response(row):
 async def assert_readable(row):
     check_access_snapshot(json.loads(row['parameters']),identity()[1].access)
     await verify_external(RequestContext.model_validate_json(row['context']),row['kind'],starting=False)
+
+
+async def recheck_access(row,context,params):
+    from app.services.knowledge_db import find_access
+    access=await anyio.to_thread.run_sync(lambda:find_access(context.user_id,context.tenant_id))
+    if access is None or access.user_id!=context.user_id or access.tenant_id!=context.tenant_id:
+        raise PermissionError('Tài khoản không còn hợp lệ')
+    check_access_snapshot(params,access)
+    if not permitted(Principal(context.tenant_id,str(context.user_id),'be',access),row['kind']):
+        raise PermissionError('Quyền nghiệp vụ đã thay đổi')
+    await verify_external(context,row['kind'])

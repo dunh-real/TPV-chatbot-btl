@@ -25,7 +25,7 @@ class ReportSource:
             raise IntegrationError("PARTITION_DENIED", "Tài liệu nguồn cần tenant và tài khoản xác định", 403)
         self.tenant, self.owner = principal.tenant_id, str(principal.user_id)
         collection = self.cfg.report_source_collection or self.cfg.qdrant_collection + "_report_sources"
-        if collection in {self.cfg.qdrant_collection, self.cfg.qdrant_conversation_collection}:
+        if collection in {self.cfg.qdrant_collection, self.cfg.knowledge_collection, self.cfg.qdrant_conversation_collection}:
             raise IntegrationError("CONFIG_INVALID", "Chỉ mục nguồn phải tách khỏi kho và hội thoại", 422)
         self.store = QdrantVectorStore(self.cfg.model_copy(update={"qdrant_collection": collection}), scope_kind="temporary")
         self.doc_id = ""
@@ -89,7 +89,9 @@ class ReportSource:
         chunks = await anyio.to_thread.run_sync(lambda: Chunker(chunk_cfg).split(loaded.text))
         if not chunks or len(chunks) > 2000:
             raise IntegrationError("CONTEXT_TOO_LONG", "Tài liệu cần từ 1 đến 2.000 chunk", 413)
-        storage = await anyio.to_thread.run_sync(lambda: ObjectStorage().upload(self.ref.path, self.ref.name))
+        storage = ({'checksum_sha256':checksum,'storage_bucket':'','storage_object_key':''}
+                   if self.cfg.knowledge_sync_enabled else
+                   await anyio.to_thread.run_sync(lambda: ObjectStorage().upload(self.ref.path, self.ref.name)))
         if storage["checksum_sha256"] != checksum:
             raise IntegrationError("INVALID_REQUEST", "File thay đổi trong khi lập chỉ mục; hãy tải lại", 409)
         expires = time.time() + self.cfg.report_source_ttl_days * 86400

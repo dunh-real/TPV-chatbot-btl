@@ -113,14 +113,14 @@ class DeliveryState:
             db.execute('UPDATE jobs SET progress=MAX(progress,?),stage=?,updated=? WHERE id=?',
                 (min(99,percent),stage,time.time(),row['id']))
 
-    def finish(self, row, result, artifact=None):
+    def finish(self, row, result, artifact=None, *, needs_input=False):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE');self.fence(db,row)
             if artifact:
                 db.execute('INSERT INTO artifacts(name,job,checksum,size,expires) VALUES(?,?,?,?,?)',
                     (artifact['name'],row['id'],artifact['sha256'],artifact['size'],artifact['expires_at']))
-            db.execute("UPDATE jobs SET status='Completed',progress=100,stage='completed',result=?,updated=?,token=NULL,lease=NULL WHERE id=?",
-                (dumps(result),time.time(),row['id']))
+            db.execute("UPDATE jobs SET status=?,progress=100,stage=?,result=?,updated=?,token=NULL,lease=NULL WHERE id=?",
+                ('Cancelled' if needs_input else 'Completed','needs_input' if needs_input else 'completed',dumps(result),time.time(),row['id']))
 
     def fail(self, row, code='EXECUTION_FAILED'):
         with self.connect() as db:

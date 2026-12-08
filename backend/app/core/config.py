@@ -227,6 +227,12 @@ class Settings(BaseSettings):
     task_worker_enabled: bool = True
     task_worker_poll_seconds: float = Field(default=2, ge=0.2, le=60)
     task_lease_seconds: int = Field(default=120, ge=30, le=3600)
+    report_research_max_chars: int = Field(default=30000, ge=6000, le=120000)
+    report_research_prompt_chars: int = Field(default=70000, ge=10000, le=180000)
+    report_research_file_full_chars: int = Field(default=18000, ge=1000, le=100000)
+    report_research_max_blocks: int = Field(default=100, ge=5, le=1000)
+    report_research_max_documents: int = Field(default=10, ge=1, le=100)
+    report_research_max_calls: int = Field(default=6, ge=1, le=12)
     be_task_state_path: str = "data/be_tasks.sqlite3"
     be_task_artifact_dir: str = "data/be_artifacts"
     be_task_artifact_ttl_seconds: int = Field(default=604800, ge=60, le=31536000)

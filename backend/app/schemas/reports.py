@@ -177,6 +177,14 @@ class AggregateSection(BaseModel):
 
 
 class AggregateResponse(DeliveryMetadata):
+    final_answer: str = ""
+    refs: list[dict[str, Any]] = Field(default_factory=list)
+    coverage: list[dict[str, Any]] = Field(default_factory=list)
+    source_plan: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    discrepancies: list[dict[str, Any]] = Field(default_factory=list)
+    missing_input: list[str] = Field(default_factory=list)
+    clarification_questions: list[str] = Field(default_factory=list)
     template: str = ""
     template_name: str = ""
     ai_task_id: int | None = None

@@ -204,8 +204,12 @@ async def upload(background: BackgroundTasks, file: UploadFile = File(...),
     if kind not in storage.KINDS:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail=f"kind phải là một trong {list(storage.KINDS)}")
+    from app.core.config import get_settings
+    filename=file.filename or "file"
+    if get_settings().knowledge_sync_enabled:
+        if kind!='upload':raise HTTPException(422,'Tệp đính kèm BE chỉ nhận kind=upload')
     try:
-        ref = storage.save_upload(file.file, file.filename or "file", kind=kind)  # type: ignore[arg-type]
+        ref = storage.save_upload(file.file, filename, kind=kind)  # type: ignore[arg-type]
     finally:
         await file.close()
 
