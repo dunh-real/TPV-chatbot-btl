@@ -25,6 +25,14 @@ class Settings(BaseSettings):
     admin_model_hosts: list[str] = ["localhost", "127.0.0.1"]
     agent_config_dir: str = "./data/agent_configs"
     metadata_filter_required: bool = False
+    knowledge_sync_enabled: bool = False
+    knowledge_collection: str = "tpv_knowledge"
+    knowledge_state_path: str = "./data/knowledge_sync.sqlite3"
+    knowledge_database_url: str = ""  # PostgreSQL read-only, falls back to ERP_DATABASE_URL.
+    knowledge_worker_enabled: bool = True
+    knowledge_max_file_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
+    knowledge_prefix: str = "knowledge/"
+    knowledge_job_attempts: int = Field(default=3, ge=1, le=10)
 
     # ------------------------------------------------- LLM (vLLM / OpenAI) ---
     # vLLM phục vụ OpenAI-compatible API: `vllm serve <model> --port 8000`

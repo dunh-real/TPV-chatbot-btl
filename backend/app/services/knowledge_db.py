@@ -1,0 +1,136 @@
+"""PostgreSQL read-only boundary for BE identity and ingestion manifests, not text-to-SQL."""
+from contextlib import contextmanager
+from functools import lru_cache
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+from app.core.config import get_settings
+from app.db.erp_auth import AccountAccess
+from app.services.integration_errors import IntegrationError
+
+
+@lru_cache(maxsize=4)
+def engine_for(url):
+    parsed = make_url(url)
+    if parsed.get_backend_name() != 'postgresql':
+        raise IntegrationError('CONFIG_INVALID','Kho BE cần kết nối PostgreSQL chỉ đọc',503)
+    return create_engine(parsed.set(drivername='postgresql+psycopg'), pool_size=4, max_overflow=2,
+                         pool_pre_ping=True, hide_parameters=True, connect_args={'connect_timeout':10})
+
+
+@contextmanager
+def read_connection():
+    cfg = get_settings()
+    engine = engine_for(cfg.knowledge_database_url or cfg.erp_database_url)
+    with engine.connect().execution_options(postgresql_readonly=True) as conn:
+        with conn.begin():
+            conn.execute(text("SET LOCAL statement_timeout = '10s'"))
+            yield conn
+
+
+def find_access(user, tenant):
+    with read_connection() as conn:
+        row = conn.execute(text('SELECT "Id","TenantId","UserName","Name" FROM "AbpUsers" '
+            'WHERE "Id"=:uid AND "TenantId"=:tid AND NOT "IsDeleted" AND "IsActive"'),
+            {'uid':int(user),'tid':tenant}).mappings().first()
+        if row is None:
+            return None
+        roles = conn.execute(text('SELECT r."Id",r."Name",r."DisplayName",r."IsStatic" FROM "AbpRoles" r '
+            'JOIN "AbpUserRoles" ur ON ur."RoleId"=r."Id" '
+            'WHERE ur."UserId"=:uid AND ur."TenantId"=:tid AND r."TenantId"=:tid AND NOT r."IsDeleted"'),
+            {'uid':int(user),'tid':tenant}).mappings().all()
+        perms = conn.execute(text('SELECT p."Name",p."IsGranted",p."RoleId",p."UserId" FROM "AbpPermissions" p '
+            'WHERE p."TenantId"=:tid AND ((p."UserId"=:uid AND p."RoleId" IS NULL) OR '
+            '(p."UserId" IS NULL AND p."RoleId" IN '
+            '(SELECT ur."RoleId" FROM "AbpUserRoles" ur WHERE ur."TenantId"=:tid AND ur."UserId"=:uid)))'),
+            {'uid':int(user),'tid':tenant}).mappings().all()
+        role_ids = {r['Id'] for r in roles}
+        grants,denials = {},{}
+        direct_granted,direct_denied = set(),set()
+        for p in perms:
+            if p['UserId'] is not None:
+                (direct_granted if p['IsGranted'] else direct_denied).add(p['Name'])
+            elif p['RoleId'] in role_ids:
+                (grants if p['IsGranted'] else denials).setdefault(p['RoleId'],set()).add(p['Name'])
+        allowed = set().union(*(v-denials.get(k,set()) for k,v in grants.items())) if grants else set()
+        denied = direct_denied-direct_granted
+        return AccountAccess(row['Id'],row['TenantId'],row['UserName'],row['Name'] or row['UserName'],'',
+            role_ids=tuple(role_ids), role_names=tuple(r['DisplayName'] or r['Name'] for r in roles),
+            permissions=frozenset((allowed|direct_granted)-denied), denied_permissions=frozenset(denied),
+            is_static_admin=get_settings().erp_static_admin_full_access and any(
+                r['IsStatic'] and r['Name'].lower()=='admin' for r in roles))
+
+
+def verify_document(event, tenant):
+    with read_connection() as conn:
+        row = conn.execute(text('SELECT "Id","TenantId","PartitionId","FolderId","FileUrl",'
+            '"FileHashSha256","LifecycleStatus","ApprovalStatus","IsDeleted" '
+            'FROM "AI_KnowledgeDocuments" WHERE "TenantId"=:tenant AND "Id"=:id'),
+            {'tenant':tenant,'id':int(event.doc_id[4:])}).mappings().first()
+        if row is None or row['IsDeleted'] or row['LifecycleStatus']!='Effective' or row['ApprovalStatus'] not in {'Approved','NotRequired'}:
+            raise IntegrationError('PARTITION_DENIED','Tài liệu BE chưa đủ điều kiện Effective/phê duyệt',403)
+        from app.services.object_storage import parse_reference
+        bucket,key = parse_reference(row['FileUrl'])
+        if (bucket,key,row['PartitionId'],row['FolderId']) != (event.bucket,event.object_key,event.partition_id,event.folder_id):
+            raise IntegrationError('PARTITION_DENIED','Tham chiếu file/kho/thư mục không khớp tài liệu BE',409)
+        if row['FileHashSha256'] and row['FileHashSha256'].lower()!=event.sha256.lower():
+            raise IntegrationError('INVALID_REQUEST','Checksum không khớp bản ghi BE',409)
+        return dict(row)
+
+
+def manifest_page(tenant, after=0, limit=100):
+    """Read only eligible rows; no bucket enumeration or DDL."""
+    with read_connection() as conn:
+        return [dict(r) for r in conn.execute(text('SELECT * FROM "AI_KnowledgeDocuments" '
+            'WHERE "TenantId"=:tenant AND "Id">:after AND NOT "IsDeleted" '
+            'AND "LifecycleStatus"=\'Effective\' AND "ApprovalStatus" IN (\'NotRequired\',\'Approved\') '
+            'ORDER BY "Id" LIMIT :limit'),{'tenant':tenant,'after':after,'limit':limit}).mappings()]
+
+
+def is_eligible(tenant, document):
+    with read_connection() as conn:
+        return bool(conn.execute(text('SELECT 1 FROM "AI_KnowledgeDocuments" WHERE "TenantId"=:tenant '
+            'AND "Id"=:id AND NOT "IsDeleted" AND "LifecycleStatus"=\'Effective\' '
+            'AND "ApprovalStatus" IN (\'NotRequired\',\'Approved\')'),{'tenant':tenant,'id':document}).scalar())
+
+
+def event_from_row(row, tenant, user, event_id, revision):
+    """Map the BE manifest; resolve catalog codes, never invent a security rank."""
+    from app.schemas.knowledge import KnowledgeUpsert
+    from app.services.object_storage import parse_reference
+    bucket,key = parse_reference(row['FileUrl'])
+    with read_connection() as conn:
+        part = conn.execute(text('SELECT "PartitionType","OwnerUserId","UserGroupId" FROM "AI_DataPartitions" '
+            'WHERE "Id"=:pid AND "TenantId"=:tenant AND NOT "IsDeleted"'),
+            {'pid':row['PartitionId'],'tenant':tenant}).mappings().one()
+        codes = {}
+        for field in ('DocumentType','Field','SecurityLevel','AccessLevel'):
+            value = row.get(field+'Code')
+            if value is None and row.get(field+'CategoryId'):
+                value = conn.execute(text('SELECT "Code" FROM "AI_Categories" WHERE "Id"=:id '
+                    'AND "TenantId"=:tenant AND NOT "IsDeleted"'),
+                    {'id':row[field+'CategoryId'],'tenant':tenant}).scalar()
+            codes[field] = value
+    def string(value):
+        return value.isoformat() if hasattr(value,'isoformat') else str(value) if value is not None else None
+    return KnowledgeUpsert(doc_id=f"sql:{row['Id']}",tenant_id=tenant,user_id=user,event_id=event_id,revision=revision,
+        bucket=bucket,object_key=key,file_name=row['FileName'],file_ext=row['FileName'].rsplit('.',1)[-1],
+        file_size=row['FileSizeBytes'],sha256=row['FileHashSha256'],title=row['Title'],
+        partition_id=row['PartitionId'],partition_type=part['PartitionType'],owner_user_id=part['OwnerUserId'],
+        user_group_id=part['UserGroupId'],folder_id=row.get('FolderId'),doc_code=row.get('DocCode'),
+        issuing_agency=row.get('IssuingAgency'),issued_date=string(row.get('IssuedDate')),
+        document_type=codes['DocumentType'],field=codes['Field'],security_level=codes['SecurityLevel'],
+        access_level=codes['AccessLevel'],effective_from=string(row.get('EffectiveFrom')),
+        effective_to=string(row.get('EffectiveTo')),keywords=row.get('Keywords'),
+        version_group_id=string(row.get('VersionGroupId')),version_no=row.get('VersionNo') or 1,
+        created_by=row.get('CreatorUserId'),created_time=string(row.get('CreationTime')),
+        lifecycle_status=row['LifecycleStatus'],approval_status=row['ApprovalStatus'])
+
+
+def healthcheck():
+    try:
+        with read_connection() as conn:
+            return conn.execute(text('SELECT 1')).scalar()==1
+    except Exception:
+        return False

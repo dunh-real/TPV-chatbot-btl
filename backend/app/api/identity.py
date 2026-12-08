@@ -120,7 +120,13 @@ async def _kem_quyen(principal):
     """
     if not principal.user_id:
         return principal
-    access = await resolve_access(principal.user_id)
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        import anyio
+        from app.services.knowledge_db import find_access
+        access = await anyio.to_thread.run_sync(lambda: find_access(principal.user_id, principal.tenant_id))
+    else:
+        access = await resolve_access(principal.user_id)
     if access is None:
         return principal
     return dataclasses.replace(

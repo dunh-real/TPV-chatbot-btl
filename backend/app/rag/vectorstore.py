@@ -208,7 +208,7 @@ class QdrantVectorStore:
     async def document_metadata(self, doc_ids: Sequence[str]) -> dict[str, dict]:
         """Metadata và số chunk hiện hành; không tải text/vector hoặc quét toàn kho."""
         from app.db.ai_session import enabled
-        if enabled():
+        if enabled() or get_settings().knowledge_sync_enabled:
             from app.services.ai_documents import document_metadata
             return await document_metadata(doc_ids)
         return await self.raw_document_metadata(doc_ids)
@@ -419,6 +419,8 @@ _store: QdrantVectorStore | None = None
 
 def get_vector_store() -> QdrantVectorStore:
     global _store
-    if _store is None:
-        _store = QdrantVectorStore()
+    cfg = get_settings()
+    collection = cfg.knowledge_collection if cfg.knowledge_sync_enabled else cfg.qdrant_collection
+    if _store is None or _store.collection != collection:
+        _store = QdrantVectorStore(cfg.model_copy(update={"qdrant_collection": collection}))
     return _store

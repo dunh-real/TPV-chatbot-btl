@@ -1,6 +1,6 @@
 # Kế hoạch tích hợp kho BE và tổng hợp báo cáo nhiều nguồn
 
-Cập nhật: 07/12/2026 — Asia/Ho_Chi_Minh.
+Cập nhật: 08/12/2026 — Asia/Ho_Chi_Minh.
 
 Đây là kế hoạch công việc hiện hành, tổ chức theo module. Mỗi yêu cầu chỉ được mô tả tại module phụ trách; khi BE thay đổi yêu cầu, sửa ngay mục tương ứng. Không bổ sung các chương theo lịch sử hội thoại. `[x]` là đã làm ở local, chưa đồng nghĩa đã deploy hoặc BE nghiệm thu. `[ ]` là còn phải làm.
 
@@ -8,8 +8,8 @@ Cập nhật: 07/12/2026 — Asia/Ho_Chi_Minh.
 
 | Module | Phạm vi | Trạng thái | Điều kiện để hoàn tất |
 |---|---|---|---|
-| A | Contract HTTP, danh tính, ngữ cảnh quyền | Đã triển khai local (`869104f`), bổ sung sửa lỗi chưa commit | BE kiểm tra contract và nghiệm thu trên môi trường tích hợp |
-| B | Ingest, cập nhật, xoá tài liệu và chuyển đổi ID | Chưa triển khai thiết kế mới | Chốt schema sự kiện, job và có MinIO dev/test truy cập được |
+| A | Contract HTTP, danh tính, ngữ cảnh quyền | Đã triển khai local; sửa lỗi tại `be51cff` | BE kiểm tra contract và nghiệm thu trên môi trường tích hợp |
+| B | Ingest, cập nhật, xoá tài liệu và chuyển đổi ID | Đã triển khai code và test trên yuu; chưa nghiệm thu tài liệu BE thật | BE xác nhận contract và cung cấp file manifest thực trên MinIO dev |
 | C | Truy hồi kho BE theo whitelist, tách kho pháp luật | Có hàng rào chuyển tiếp từ A; chưa hoàn tất | B chuẩn hoá ID/metadata/collection; rà soát mọi đường đọc |
 | D | Text-to-SQL PostgreSQL chỉ đọc | Đã thử kết nối; chưa chuyển code | Chốt policy bảng/cột, tenant, PII và thay các phụ thuộc MSSQL |
 | E | Tổng hợp báo cáo từ file, kho và DB | A đã nối đầu vào; pipeline nhiều nguồn chưa có | B/C/D cung cấp công cụ và bằng chứng dùng được |
@@ -122,7 +122,7 @@ Môi trường đã dùng: `/tmp/tpv-module-a-venv`. Không thay `.env` hoặc d
 - Mỗi phiên bản nghiệp vụ có `doc_id` mới; BE gỡ bản cũ bằng delete reason Expired. AI chỉ giữ version metadata để tham chiếu, không xử lý chuỗi phiên bản hoặc ReplacedByDocId.
 - Giữ endpoint `POST /api/documents/upload` và `DELETE /api/documents/{doc_id}`.
 
-### Contract triển khai đề xuất, còn cần BE xác nhận chi tiết
+### Contract đã triển khai, chờ BE nghiệm thu
 
 | Thao tác | Phương án phía AI |
 |---|---|
@@ -133,9 +133,9 @@ Môi trường đã dùng: `/tmp/tpv-module-a-venv`. Không thay `.env` hoặc d
 | Chống trùng/đảo thứ tự | Đề xuất event_id + revision tăng trên cùng tài liệu; BE/AI phải chốt cách sinh và retry |
 | Quyền chức năng | Mục tiêu nạp/gỡ cùng quyền `Ai.ReportSummary.Create`, không chỉ Admin; BE kiểm quyền tài liệu trước khi gửi |
 
-BE ghi IndexStatus theo kết quả job, AI không ghi bằng account read-only. Job ingest không mặc định là cùng ID với `X-Erp-Task-Id` báo cáo. Kiểm tra client/proxy giữ được DELETE body; chốt tên thời điểm `time` hay `occurred_at` trước khi viết schema chính thức.
+BE ghi IndexStatus theo kết quả job, AI không ghi bằng account read-only. Job ingest tách khỏi X-Erp-Task-Id của báo cáo. Bản code dùng JSON DELETE body, tên thời điểm `time`; cần BE kiểm tra client/proxy. Các trường event_id và revision hiện bắt buộc. Hướng dẫn request/response và vận hành: [MODULE-B-KHO-BE.md](MODULE-B-KHO-BE.md).
 
-Hiện code POST upload vẫn bắt buộc **file multipart và ingest đồng bộ**; JSON object_key/job API ở bảng trên chưa triển khai. Phải phối hợp chuyển caller hoặc giữ tương thích có kiểm soát.
+Khi KNOWLEDGE_SYNC_ENABLED=true, POST upload nhận JSON object_key và xử lý bất đồng bộ; multipart upload kho bị từ chối để tránh ghi nhầm collection. Khi tắt cờ, đường multipart di sản vẫn được giữ. File tạm tiếp tục agent/upload ingest=false. Cần phối hợp bật cờ và đổi caller BE.
 
 ### Payload và metadata
 
@@ -149,23 +149,23 @@ Hiện code POST upload vẫn bắt buộc **file multipart và ingest đồng b
 | Hiệu lực | effective_from, effective_to, keywords |
 | Phiên bản/audit | version_group_id, version_no, created_by, created_time |
 
-Delete đã được BE mô tả có doc_id, tenant_id, user_id, reason và time. Các trường sự kiện/kiểu dữ liệu/null/bắt buộc cần xác nhận ở mục 8.
+Delete dùng doc_id trên path, reason/time trong JSON body, event_id/revision bắt buộc. Tenant/user lấy từ header và đối chiếu body nếu có. OpenAPI và schemas/knowledge.py ghi kiểu/bắt buộc chính xác; BE cần nghiệm thu contract.
 
 Mỗi chunk tối thiểu giữ `erp_doc_id`, `tenant_id`, `partition_id`, `folder_id`, `document_type`, `security_level`, `version_no`, `chunk_index`, checksum, trang/mục nếu parser có và thế hệ index nội bộ nếu cần. Metadata BE khác có thể giữ để hiển thị. Không lưu ACL user/role, token hoặc secret. OwnerUserId khác người thao tác và created_by; không dùng owner/group metadata để tự cấp quyền. Tách `file_ext` khỏi loại văn bản nghiệp vụ.
 
 ### Việc phải làm
 
-1. [ ] Cấu hình collection kho BE dùng chung RAG/tổng hợp, đề xuất `QDRANT_KNOWLEDGE_COLLECTION=tpv_knowledge`; giữ kho pháp luật và memory riêng.
-2. [ ] Xác thực payload/header; kiểm bucket/prefix được phép, kích thước, định dạng và checksum file tải từ MinIO.
-3. [ ] Bổ sung handler JSON, job bền vững, khử trùng, retry và API trạng thái. Không ACK rồi mất job khi process restart.
-4. [ ] Upsert metadata-only cập nhật mọi chunk, không embed lại nếu checksum và cấu hình chunk/embedding không đổi.
-5. [ ] Khi nội dung đổi, tạo bộ chunk mới hoàn chỉnh trước khi công bố, rồi dọn bộ cũ. Thiết kế thế hệ index/manifest để không đọc bản ghi dở; Qdrant không tự cung cấp transaction cho cả chuỗi thao tác.
-6. [ ] Delete bằng `tenant_id + erp_doc_id`, xoá mọi chunk/thế hệ và cache liên quan; không phụ thuộc bản ghi SQL còn đọc được sau soft-delete.
-7. [ ] Delete lặp an toàn; chặn job ingest đang chạy hoặc upsert cũ làm sống lại tài liệu đã gỡ. Không xoá file gốc/bản ghi BE.
-8. [ ] Sự kiện hệ thống tự gỡ dùng danh tính dịch vụ được cấp quyền. Sở hữu kho hoặc tên role không tự cấp quyền chức năng.
-9. [ ] Bootstrap phân trang theo manifest đủ điều kiện, có checkpoint; đối soát cả tài liệu đã rời manifest hoặc tombstone để dọn sự kiện bị bỏ lỡ. Không quét toàn bucket.
+1. [x] Cấu hình collection kho BE dùng chung RAG/tổng hợp, đề xuất `KNOWLEDGE_COLLECTION=tpv_knowledge`; giữ kho pháp luật và memory riêng.
+2. [x] Xác thực payload/header; kiểm bucket/prefix được phép, kích thước, định dạng và checksum file tải từ MinIO.
+3. [x] Bổ sung handler JSON, job bền vững, khử trùng, retry và API trạng thái. Không ACK rồi mất job khi process restart.
+4. [x] Upsert metadata-only cập nhật mọi chunk, không embed lại nếu checksum và cấu hình chunk/embedding không đổi.
+5. [x] Khi nội dung đổi, tạo bộ chunk mới hoàn chỉnh trước khi công bố, rồi dọn bộ cũ. Thiết kế thế hệ index/manifest để không đọc bản ghi dở; Qdrant không tự cung cấp transaction cho cả chuỗi thao tác.
+6. [x] Delete bằng `tenant_id + erp_doc_id`, xoá mọi chunk/thế hệ và đóng truy hồi qua manifest; không phụ thuộc bản ghi SQL sau soft-delete. Cache/history ở workflow cũ tiếp tục rà soát trong C.
+7. [x] Delete lặp an toàn; chặn job ingest đang chạy hoặc upsert cũ làm sống lại tài liệu đã gỡ. Không xoá file gốc/bản ghi BE.
+8. [ ] BE cấp danh tính dịch vụ cho sự kiện tự gỡ. Code đã kiểm quyền chức năng từ PostgreSQL; sở hữu kho/tên role không tự cấp quyền.
+9. [x] Bootstrap phân trang theo manifest đủ điều kiện, có checkpoint; đối soát cả tài liệu đã rời manifest hoặc tombstone để dọn sự kiện bị bỏ lỡ. Không quét toàn bucket.
 
-Manifest bootstrap dự kiến, cần kiểm enum/schema thật:
+Manifest bootstrap đã chạy dry-run với PostgreSQL thật (3 tài liệu hợp lệ, checkpoint 24), chưa enqueue hàng loạt:
 
 ```sql
 SELECT <danh sách cột cần thiết>
@@ -185,19 +185,21 @@ BE cần bảo đảm upsert sau upload/duyệt đúng lúc tài liệu đã Eff
 - [ ] Rà soát resolve_ids/public_ids/scoped_id/document_ids và mọi caller phụ thuộc AiServerDocId trong ingest, search, metadata, citation, delete, cache.
 - [ ] Đọc mapping cũ để backfill metadata hoặc ingest lại vào collection mới. Chỉ bổ sung payload thì không cần embed lại nếu model/collection tương thích.
 - [ ] Thống kê mapping thiếu/trùng, không tự gán chéo tài liệu/tenant và không backfill kho BE vào kho luật.
-- [ ] Bảo đảm tài liệu không có AiServerDocId vẫn ingest/search/citation/delete bằng ID BE.
-- [ ] Ngừng ghi/phụ thuộc AiServerDocId; không bắt buộc BE xoá cột khỏi schema.
+- [x] Test fixture xác nhận ingest/read/delete bằng ID BE không cần AiServerDocId; citation toàn workflow tiếp tục kiểm ở C/E.
+- [x] Luồng kho BE mới không ghi/phụ thuộc AiServerDocId; không bắt buộc BE xoá cột. Đường di sản khi tắt cờ vẫn còn.
 - [ ] Phối hợp cutover/backup/rollback. Chỉ dùng account read-only cho toàn hệ thống sau khi xử lý thêm các đường ghi task/kết quả ở D/F.
 
 ### File liên quan
 
-Sửa `api/documents.py`, `schemas/documents.py`, `rag/ingestion.py`, `rag/vectorstore.py`, `services/vector_metadata.py`, `services/ai_documents.py`, `services/object_storage.py`, `core/config.py`.
+Đã sửa `api/documents.py`, `api/identity.py`, `main.py`, `rag/vectorstore.py`, `services/ai_documents.py`, `core/config.py`, dependency/lockfile và .env.example. Tái sử dụng converter/chunker/embedding và ObjectStorage; không thay pipeline luật để nạp tài liệu BE.
 
-Thêm đề xuất `services/knowledge_sync.py`, schema sự kiện/job và script bootstrap/đối soát trong `backend/scripts/`. Dùng router hiện tại; không thêm public endpoint sự kiện riêng. Tái sử dụng converter/OCR/chunker/embedding.
+Đã thêm `schemas/knowledge.py`, `services/knowledge_sync.py`, `services/knowledge_state.py`, `services/knowledge_db.py`, `backend/scripts/sync_knowledge.py`. Job/manifest ghi SQLite nội bộ AI, PostgreSQL chỉ đọc; worker dùng file lock trên một host, không phải queue phân tán. Dùng router hiện tại.
 
 ### Kiểm thử và nghiệm thu
 
-Test đề xuất: `test_knowledge_events.py`, `test_knowledge_sync.py` và cập nhật test mapping/MinIO hiện có.
+Kết quả: **254 test local passed**, **80 test Module A/B trên Linux yuu passed**. Đã có `test_knowledge_events.py` và `test_knowledge_sync.py`: event/job HTTP, idempotency/revision, metadata-only, delete, cross-tenant, restart/lock, retry và generation publication. Fixture thực trên yuu đã qua ingest/embedding/metadata/delete; chưa nghiệm thu với file BE vì object key DB đang thiếu trên MinIO dev.
+
+Đã thử MinIO s3.tpvtech.vn và PostgreSQL thật bằng account chỉ đọc; API test yuu ở 127.0.0.1:18082, collection riêng. Có một file fixture còn chờ dọn do MinIO từ chối DELETE; chi tiết trong tài liệu Module B. Không thay dịch vụ kien.
 
 - [ ] Effective đủ điều kiện được nạp; Draft/Expired/Archived/chưa duyệt và file mẫu/backup không lọt kho.
 - [ ] Upsert lặp không tăng chunk vô hạn; metadata-only không embed lại; lỗi tải/checksum/OCR không công bố index hỏng.
@@ -391,7 +393,7 @@ Chỉ giữ những câu hỏi chưa có câu trả lời; khi được xác nh�
 | E | Tên trường/mức hỗ trợ nhiều file; quy tắc ưu tiên dữ liệu DB so với tài liệu ký và xử lý số liệu mâu thuẫn |
 | F | API tiến độ/kết quả, bên ghi từng bảng nghiệp vụ, polling/callback/SSE, retention/download và xử lý quyền thay đổi giữa job |
 
-JSON upsert bất đồng bộ/job API và quyền delete ngang quyền nạp là phương án phía AI đã trả lời BE; chưa có bằng chứng BE đã xác nhận đầy đủ schema hoặc các API này đã được triển khai.
+JSON upsert/job polling/quyền delete ngang quyền nạp đã được triển khai sau cờ KNOWLEDGE_SYNC_ENABLED và test trên yuu. Chưa có xác nhận BE đã chuyển caller hoặc nghiệm thu đầy đủ.
 
 ## 9. Môi trường, triển khai và dọn code
 
@@ -403,7 +405,7 @@ JSON upsert bất đồng bộ/job API và quyền delete ngang quyền nạp l�
 | Code server yuu | Khác local và thiếu module | Không mặc định dùng làm bản đích |
 | PostgreSQL | Login/READ ONLY/SELECT kiểm tra quyền thành công; server trả 19.0, tài liệu ghi 17; lúc thử chưa có TLS và venv kien chưa có driver | Xác nhận phiên bản/TLS/policy, triển khai D |
 | MinIO 192.168.1.170:9000 | TCP/HTTP timeout từ server AI, chưa xác thực được bucket/key | Không dùng kết quả này để kết luận credentials sai |
-| MinIO dev/test | Chọn s3.tpvtech.vn theo chỉ đạo mới, chưa test ở lượt này | Kiểm endpoint/credentials/bucket được cấp rồi kiểm đọc |
+| MinIO dev/test | s3.tpvtech.vn xác thực/đọc/ghi fixture được; 3 file manifest BE trả NoSuchKey | BE cung cấp file thật tương ứng; quản trị dọn file fixture bị từ chối DELETE |
 
 Không ghi mật khẩu/token/secret thật vào tài liệu, ví dụ payload hoặc log test.
 
@@ -443,4 +445,4 @@ Không xoá bucket/collection/dữ liệu thật trong bước chỉnh code. G�
 - [Danh sách API BE đang gọi](Danh_sach_API_BE_goi_AI.md): phản ánh caller BE, có thể chứa hành vi cũ cần chuyển theo contract ở từng module.
 - [Mô tả CSDL AI/Dms](../../Mo_ta_CSDL_AI_Dms.md): cập nhật 07/12/2026; cần kiểm lại các khác biệt môi trường thật đã ghi ở mục 9.
 - Các payload và trao đổi BE trong hội thoại: Effective-only, sự kiện MinIO, whitelist, phiên bản doc_id mới, kho RAG/báo cáo dùng chung, câu hỏi contract upsert/delete/job và quyền gỡ.
-- Code nền rà soát ở `5d3a964`; Module A local ở `869104f`. Trạng thái module phản ánh code đã kiểm tra, không coi phương án trao đổi là tính năng đã hoàn thành.
+- Code nền rà soát ở `5d3a964`; Module A ở `869104f`, sửa lỗi ở `be51cff`. Module B đang ở working tree và bản test yuu. Trạng thái module phản ánh code đã kiểm tra, không coi phương án trao đổi là tính năng đã hoàn thành.

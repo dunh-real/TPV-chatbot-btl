@@ -31,6 +31,10 @@ def metadata(row):
 
 
 async def document_metadata(doc_ids):
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        from app.services.knowledge_sync import document_metadata as knowledge_metadata
+        return knowledge_metadata(doc_ids)
     from app.services import shared_legal
     shared = await shared_legal.metadata(doc_ids)
     async with repository() as repo:
@@ -43,6 +47,9 @@ async def document_metadata(doc_ids):
 
 
 async def resolve_ids(doc_ids):
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        return list((await document_metadata(doc_ids)).keys())
     if not enabled():
         return list(doc_ids)
     async with repository() as repo:
@@ -57,6 +64,9 @@ async def resolve_ids(doc_ids):
 
 
 async def public_ids(doc_ids):
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        return {key:key for key in await resolve_ids(doc_ids)}
     if not enabled():
         return {key:key for key in doc_ids}
     async with repository() as repo:
@@ -98,6 +108,10 @@ async def _legacy_restrict(query_filter=None):
 
 async def restrict(query_filter=None):
     """The authenticated envelope cannot be widened by tools or legacy SQL ACL."""
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        from app.services.knowledge_sync import retrieval_filter
+        return retrieval_filter(query_filter)
     from app.core.runtime import be_request
     context = be_request.get()
     if context is None:
@@ -113,6 +127,10 @@ async def restrict(query_filter=None):
 def tracked_ingestion(function):
     @wraps(function)
     async def run(self, text, doc_title, doc_id=None, source="", doc_type="", metadata=None, **kwargs):
+        from app.core.config import get_settings
+        if get_settings().knowledge_sync_enabled:
+            from app.services.integration_errors import IntegrationError
+            raise IntegrationError("INVALID_REQUEST", "Kho BE chỉ nạp qua sự kiện JSON đã xác thực", 409)
         from app.services import shared_legal
         async def writable(key):
             if key and len(key) == 16 and await shared_legal.metadata([key]):

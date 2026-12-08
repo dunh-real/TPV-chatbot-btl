@@ -14,11 +14,12 @@ from pathlib import Path
 
 from urllib.parse import quote
 
-from fastapi import Depends, APIRouter, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import Request, Depends, APIRouter, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse, Response
 from minio.error import S3Error
 
 from app.api.files import output_file_response
+from app.schemas.knowledge import KnowledgeUpsert, KnowledgeDelete, KnowledgeJob, inline_schema
 from app.core.config import get_settings
 from app.rag.ingestion import SUPPORTED_SUFFIXES, get_ingestion_pipeline, make_doc_id_file, make_legacy_doc_id_file
 from app.rag.vectorstore import get_vector_store
@@ -252,6 +253,73 @@ async def _ingest_source(path, filename, metadata, doc_type, force):
     return IngestResponse(**asdict(result))
 
 
+@router.get("/jobs/{job_id}", response_model=KnowledgeJob, summary="Trạng thái đồng bộ tài liệu BE",
+            dependencies=[Depends(quyen.can_quyen(quyen.QUYEN_KHO_GHI, "xem job đồng bộ kho"))])
+async def knowledge_job(job_id: str):
+    from app.core.runtime import be_request
+    from app.services.knowledge_state import KnowledgeState
+    from app.services.integration_errors import IntegrationError
+    if not get_settings().knowledge_sync_enabled:
+        raise IntegrationError("CONFIG_INVALID", "Chưa bật đồng bộ kho BE", 503)
+    context = be_request.get()
+    return KnowledgeState().job(job_id, context.tenant_id, context.user_id)
+
+
+@router.post("/upload", summary="Nạp tài liệu: JSON MinIO BE hoặc multipart di sản",
+             responses={202: {"model": KnowledgeJob, "description": "Sự kiện đã được lưu bền vững"}},
+             openapi_extra={"requestBody": {"required": True, "content": {
+                 "application/json": {"schema": inline_schema(KnowledgeUpsert)},
+                 "multipart/form-data": {"schema": {"type": "object", "required": ["file"],
+                     "properties": {"file": {"type": "string", "format": "binary"},
+                         "erp_doc_id": {"type": "integer"}, "version_no": {"type": "integer"},
+                         "partition_id": {"type": "integer"}, "tenant_id": {"type": "integer"},
+                         "doc_type": {"type": "string"}, "force_reingest": {"type": "boolean"}}}}}}},
+             dependencies=[Depends(quyen.can_quyen(quyen.QUYEN_KHO_GHI, "nạp tài liệu vào kho"))])
+async def upload_event(request: Request):
+    from app.schemas.knowledge import KnowledgeUpsert
+    from app.services.integration_errors import IntegrationError
+    from app.services.knowledge_state import KnowledgeState
+    from app.core.runtime import be_request
+    from pydantic import ValidationError
+    media = request.headers.get("content-type", "").split(";",1)[0].lower()
+    if media == "application/json" or media.endswith("+json"):
+        if not get_settings().knowledge_sync_enabled:
+            raise IntegrationError("CONFIG_INVALID", "Chưa bật đồng bộ kho BE", 503)
+        try:
+            event = KnowledgeUpsert.model_validate(await request.json())
+        except (ValidationError, ValueError) as exc:
+            raise IntegrationError("INVALID_REQUEST", "Payload upsert không hợp lệ", 422) from exc
+        from app.services.knowledge_sync import validate_source
+        from app.services.knowledge_db import verify_document
+        context = be_request.get()
+        validate_source(event)
+        await anyio.to_thread.run_sync(lambda: verify_document(event,context.tenant_id))
+        result = KnowledgeState().enqueue("upsert",event,context)
+        from fastapi.responses import JSONResponse
+        return JSONResponse(result,status_code=202)
+    if get_settings().knowledge_sync_enabled:
+        raise IntegrationError("INVALID_REQUEST", "Kho BE dùng JSON object_key; file tạm dùng agent/upload ingest=false", 415)
+    async with request.form() as form:
+        file = form.get("file")
+        if not hasattr(file,"file"):
+            raise HTTPException(422,"Thiếu file multipart")
+        def number(key):
+            value = form.get(key)
+            if value is None:
+                return None
+            result = int(value)
+            if result < (0 if key == "tenant_id" else 1):
+                raise ValueError("ID không hợp lệ")
+            return result
+        try:
+            return await upload_document(file=file,doc_type=str(form.get("doc_type","")),
+                force_reingest=str(form.get("force_reingest","false")).lower()=="true",
+                erp_doc_id=number("erp_doc_id"),version_no=number("version_no"),
+                tenant_id=number("tenant_id"),partition_id=number("partition_id"))
+        except ValueError as exc:
+            raise HTTPException(422,"Tham số multipart không hợp lệ") from exc
+
+
 def _check_filename(filename):
     name = storage.safe_name(filename)
     if Path(name).suffix.lower() not in SUPPORTED_SUFFIXES:
@@ -259,8 +327,6 @@ def _check_filename(filename):
     return name
 
 
-@router.post("/upload", response_model=IngestResponse, summary="Lưu MinIO và nạp vào kho",
-             dependencies=[Depends(quyen.can_quyen(quyen.QUYEN_KHO_GHI, "nạp tài liệu vào kho"))])
 async def upload_document(
     file: UploadFile = File(...), doc_type: str = Form(default=""),
     force_reingest: bool = Form(default=False),
@@ -581,10 +647,30 @@ async def delete_batch(request: BatchDeleteRequest) -> BatchDeleteResponse:
     return result
 
 
-@router.delete("/{doc_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Xoá tài liệu khỏi kho",
-               dependencies=[Depends(quyen.can_admin("xoá tài liệu khỏi kho"))])
-async def delete_document(doc_id: str) -> None:
-    await remove_document(doc_id)
+@router.delete("/{doc_id}", summary="Gỡ chỉ mục tài liệu BE (không xoá file gốc)",
+    responses={202: {"model": KnowledgeJob}},
+    openapi_extra={"requestBody": {"required": True, "content": {
+        "application/json": {"schema": inline_schema(KnowledgeDelete)}}}})
+async def delete_document(doc_id: str, request: Request):
+    if not get_settings().knowledge_sync_enabled:
+        quyen.can_admin("xoá tài liệu khỏi kho")()
+        await remove_document(doc_id)
+        return Response(status_code=204)
+    quyen.can_quyen(quyen.QUYEN_KHO_GHI, "gỡ chỉ mục kho")()
+    from app.schemas.knowledge import KnowledgeDelete
+    from app.services.knowledge_state import KnowledgeState
+    from app.services.integration_errors import IntegrationError
+    from app.core.runtime import be_request
+    from pydantic import ValidationError
+    try:
+        payload = await request.json()
+        if payload.get("doc_id",doc_id)!=doc_id:
+            raise ValueError("ID không khớp")
+        event = KnowledgeDelete.model_validate({**payload,"doc_id":doc_id})
+    except (ValueError,ValidationError,AttributeError) as exc:
+        raise IntegrationError("INVALID_REQUEST","Payload delete không hợp lệ",422) from exc
+    from fastapi.responses import JSONResponse
+    return JSONResponse(KnowledgeState().enqueue("delete",event,be_request.get()),status_code=202)
 
 
 @router.get("/stats", response_model=CollectionStats, summary="Thống kê collection",

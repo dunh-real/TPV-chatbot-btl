@@ -94,9 +94,15 @@ async def lifespan(app: FastAPI):
     schema_task = asyncio.create_task(watch_schema()) if settings.erp_database_url else None
     from app.services.task_queue import serve as serve_tasks
     task_worker = asyncio.create_task(serve_tasks()) if settings.task_worker_enabled and settings.ai_database_url else None
+    from app.services.knowledge_sync import serve as serve_knowledge
+    knowledge_worker = asyncio.create_task(serve_knowledge()) if settings.knowledge_sync_enabled and settings.knowledge_worker_enabled else None
     try:
         yield
     finally:
+        if knowledge_worker:
+            knowledge_worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await knowledge_worker
         if task_worker:
             task_worker.cancel()
             with suppress(asyncio.CancelledError):
@@ -235,7 +241,12 @@ async def health() -> HealthResponse:
 
     llm_ok = await get_llm().health()
     from app.db import ai_session
-    database_ok = await ai_session.healthcheck()
+    if get_settings().knowledge_sync_enabled:
+        import anyio
+        from app.services.knowledge_db import healthcheck as knowledge_health
+        database_ok = await anyio.to_thread.run_sync(knowledge_health)
+    else:
+        database_ok = await ai_session.healthcheck()
     legal_ok = await healthcheck() if settings.legal_versioning_enabled else None
     from app.rag import embedding, reranker
     embedding_ok = embedding._embedder is not None
