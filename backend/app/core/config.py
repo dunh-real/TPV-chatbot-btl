@@ -20,6 +20,19 @@ class Settings(BaseSettings):
     # ---------------------------------------------------------------- app ---
     app_name: str = "TPV Chatbot Backend"
     debug: bool = False
+
+    @field_validator("debug", mode="before")
+    @classmethod
+    def parse_debug(cls, value):
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"release", "prod", "production"}:
+                return False
+            if normalized in {"debug", "dev", "development"}:
+                return True
+        # Let Pydantic validate booleans and reject unknown strings.
+        return value
+
     log_level: str = "INFO"
     admin_api_key: str = ""
     admin_model_hosts: list[str] = ["localhost", "127.0.0.1"]

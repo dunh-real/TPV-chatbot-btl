@@ -55,6 +55,26 @@ async def erp_task(repo, task_id):
     return rows[0]
 
 
+def result_columns(table):
+    """Known schema aliases only; missing required payload is a configuration error."""
+    columns = [name for name in ("RoutingJson", "SuggestionJson") if name in table.c]
+    if not columns:
+        raise HTTPException(409, "Bảng phân luồng thiếu cột JSON kết quả bắt buộc")
+    return columns
+
+
+def routing_values(table, values):
+    values = dict(values)
+    payload = values.pop("SuggestionJson")
+    values.update({name: payload for name in result_columns(table)})
+    if "KnowledgeDocumentId" in values and "KnowledgeDocumentId" not in table.c and "DocumentId" in table.c:
+        values["DocumentId"] = values.pop("KnowledgeDocumentId")
+    missing = set(values) - set(table.c.keys())
+    if missing:
+        raise HTTPException(409, "Schema phân luồng thiếu cột bắt buộc; cần đối chiếu BE")
+    return values
+
+
 async def save(repo, result, inputs):
     """Chế độ trực tiếp tạo tác vụ/sản phẩm; chế độ ERP không đi qua hàm này."""
     stamp = vietnam_now()
@@ -72,10 +92,10 @@ async def save(repo, result, inputs):
     doc_id = inputs.get("document_id", "")
     if doc_id.startswith("sql:") and doc_id[4:].isdigit():
         values["KnowledgeDocumentId"] = int(doc_id[4:])
-    row_id = (await repo.conn.execute(table.insert().values(**values).returning(table.c.Id))).scalar_one()
+    row_id = (await repo.conn.execute(table.insert().values(**routing_values(table, values)).returning(table.c.Id))).scalar_one()
     result.update(RoutingId=str(row_id), ai_task_id=task_id)
     await repo.conn.execute(table.update().where(table.c.Id == row_id, repo.scope(table, True))
-                            .values(SuggestionJson=dumps(result)))
+                            .values(**{name: dumps(result) for name in result_columns(table)}))
     await repo.patch("Tasks", task_id, ResultJson=dumps(result),
         RelatedEntityType="AI_DocumentRoutings", RelatedEntityId=row_id)
     await repo.add("OutputVersions", OwnerType="Routing", OwnerId=row_id, VersionNo=1,
@@ -89,4 +109,8 @@ async def load(repo, routing_id):
         table.c.Id == routing_id))).mappings().first()
     if not row:
         raise HTTPException(404, "Không tìm thấy gợi ý trong phạm vi tài khoản")
-    return json.loads(row["SuggestionJson"])
+    columns = result_columns(table)
+    raw = next((row[name] for name in columns if row[name]), None)
+    if raw is None:
+        raise HTTPException(409, "Bản ghi phân luồng chưa có JSON kết quả")
+    return json.loads(raw)
