@@ -150,6 +150,8 @@ class TemplateSummary(BaseModel):
 # Workflow 4: tổng hợp báo cáo
 # --------------------------------------------------------------------------- #
 class AggregateRequest(BEIdentity):
+    nguon: Literal['auto','csdl','tai_lieu','kho_tri_thuc'] = Field(default='auto',
+        description='auto = AI chọn nguồn được phép; các giá trị khác giới hạn đúng nguồn đã chọn')
     doc_ids: list[str] = Field(default_factory=list, description="Whitelist tài liệu BE cấp, dạng sql:{Id}")
     file_id: str = Field(default="", description="Tệp đính kèm từ /api/agent/upload, ingest=false")
     history: list[dict[str, str]] = Field(default_factory=list)

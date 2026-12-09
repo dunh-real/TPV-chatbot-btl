@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from openai import APIConnectionError, APITimeoutError, APIStatusError
 
 ACCURACY_RULES = """
 Resolve source entities, time boundaries, grouping, aggregation units and join cardinality.
@@ -40,16 +41,22 @@ class SQLFormatError(ValueError):
 
 
 def extract_sql(content):
+    from app.services.llm import strip_reasoning
+    content=strip_reasoning(content or '')
     try:
         value = json.loads((content or '').strip())
     except (ValueError, TypeError):
         value = None
     if isinstance(value, dict) and value.get('status') == 'no_data':
         raise NoSuitableSchema('Không có dữ liệu phù hợp')
-    blocks = re.findall(r"```(?:sql|tsql)?\s*\n(.*?)```", content or "", re.I | re.S)
+    if isinstance(value,dict) and isinstance(value.get('sql'),str):
+        content=value['sql']
+    blocks = re.findall(r"```(?:sql|tsql|postgresql|postgres|pgsql)?\s*\n(.*?)```", content or "", re.I | re.S)
     if len(blocks) > 1:
         raise SQLFormatError("Model trả nhiều khối SQL")
-    return (blocks[0] if blocks else content or "").strip()
+    result=(blocks[0] if blocks else content or "").strip()
+    if not result:raise SQLFormatError('Model chưa trả câu SQL hoàn chỉnh')
+    return result
 
 
 class DiscoveryPipeline:
@@ -135,10 +142,16 @@ class DiscoveryPipeline:
                     "task": "Repair failed SQL without changing the original question. Combine all requested metrics into ONE read-only SELECT (CTEs allowed) in ONE sql code block.",
                     "question": question, "sql": sql, "error": result.get("error")}, ensure_ascii=False)})
         except Exception as exc:
+            kind=('no_data' if isinstance(exc,NoSuitableSchema) else
+                  'timeout' if isinstance(exc,(TimeoutError,APITimeoutError)) else
+                  'model_unreachable' if isinstance(exc,APIConnectionError) else
+                  ('overloaded' if exc.status_code in (429,503) else 'model_error')
+                  if isinstance(exc,APIStatusError) else 'generation_error')
             error = ("Text-to-SQL hết thời gian xử lý" if isinstance(exc, TimeoutError) else
                      "Không hoàn tất được sinh SQL trong giới hạn xử lý") if getattr(self.catalog, "dialect", "tsql") == "postgres" else str(exc)[:500]
             result = {"ok": False, "error": error,
-                      "error_type": "no_data" if isinstance(exc, NoSuitableSchema) else "timeout" if isinstance(exc, TimeoutError) else "generation_error"}
+                      "error_type":kind,"error_class":type(exc).__name__}
         return {"exec_ok": result["ok"], "result": result, "error_type": result.get("error_type"),
                 "error": result.get("error"), "sql": sql, "llm_calls": self.calls,
+                "error_class":result.get('error_class'),
                 "tool_calls": len(self.tool_log), "attempts": self.attempts}

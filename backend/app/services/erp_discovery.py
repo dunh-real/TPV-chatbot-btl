@@ -37,7 +37,9 @@ def save_sql_log(folder, query_id, question, tenant_id, user_id, outcome):
     record = dict(query_id=query_id, time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                   tenant_id=tenant_id, user_id=user_id,
                   **{key: outcome.get(key) for key in
-                     ("exec_ok", "error_type", "llm_calls", "tool_calls", "attempts")})
+                     ("exec_ok", "error_type", "error_class", "llm_calls", "tool_calls", "attempts")})
+    from app.core import runtime
+    record['request_id'] = runtime.request_id.get()
     try:
         path = Path(folder)
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -52,8 +54,9 @@ SYSTEM = """Generate ONE read-only T-SQL SELECT for the user's ERP question.
 Use the FULL authorized schema below; never invent tables, fields or business definitions.
 Every physical source is automatically filtered by the account's tenant and row permissions.
 These filters cannot be removed. Do not reinterpret TenantId or request another tenant.
-IsDeleted and historical/date/business filters are your responsibility: use the source-specific
-fields and the question's period. Do not assume current departments reflect historical ones.
+Follow the policy instructions below for wildcard projections and mandatory soft-delete filters.
+Historical/date/business filters remain your responsibility: use the source-specific fields and
+the question's period. Do not assume current departments reflect historical ones.
 If the authorized schema has no business source matching the question, return ONLY {"status":"no_data"}.
 Do not substitute unrelated personnel or asset statistics for a missing business source.
 Use discovery tools for columns, declared relationships, catalog values and SQL validation.
@@ -94,7 +97,7 @@ def get_schema_store():
 
 class GuardedExecutor:
     def __init__(self, connection, policy, max_rows):
-        self.connection, self.policy, self.max_rows = connection, policy, max_rows
+        self.connection, self.policy, self.max_rows = connection, policy, min(max_rows,policy.max_rows)
 
     def prepare(self, sql):
         executable, binding, params, sources = self.policy.secure(sql, self.max_rows)
@@ -130,7 +133,7 @@ class GuardedExecutor:
         try:
             # Kiểm tra lại mọi lần thực thi, kể cả lookup và SQL vừa sửa lỗi.
             executable, params, sources, metadata = self.prepare(sql)
-            with read_transaction(self.connection), self.connection.execute(text(executable), params) as cursor:
+            with read_transaction(self.connection,query_timeout=self.policy.query_timeout_seconds), self.connection.execute(text(executable), params) as cursor:
                 names = list(cursor.keys())
                 if not all(names) or len(set(names)) != len(names):
                     raise ValueError("Các cột kết quả phải có tên khác nhau; hãy đặt alias")
@@ -196,10 +199,21 @@ def _run_connected(question, *, principal, client, connection, store, prepared=N
         snapshot = (store or get_schema_store()).refresh(connection)
         policy_path = cfg.erp_postgres_policy_file if snapshot["database"]["dialect"] == "postgresql" else cfg.erp_sql_policy_file
         policy = SQLPolicy(snapshot, policy_path, principal, connection=connection)
+    from app.services.data_request import guard_request,query_time
+    if policy.dialect=='postgres':
+        guard_request(question,policy.tenant_id,allow_assets=any('asset' in name.lower() for name in policy.tables))
+    observed=query_time()
     catalog = AuthorizedCatalog(snapshot, policy, cfg.erp_postgres_semantic_file if policy.dialect == "postgres" else cfg.erp_semantic_file)
     executor = GuardedExecutor(connection, policy, cfg.erp_text2sql_max_rows) if connection is not None else DetachedExecutor(policy,cfg.erp_text2sql_max_rows)
     catalog.executor = executor
-    prompt = SYSTEM.replace("T-SQL", "PostgreSQL" if policy.dialect == "postgres" else "T-SQL") + "\nToday: " + time.strftime("%Y-%m-%d") + "\nAUTHORIZED_SCHEMA:\n"
+    instructions=[]
+    if policy.require_soft_delete:
+        instructions.append('The engine filters IsDeleted=false on EVERY physical source, including JOINs/CTEs/subqueries. You cannot opt into deleted data.')
+    else:
+        instructions.append('Apply IsDeleted filters as required by the business source.')
+    if policy.reject_wildcards:
+        instructions.append('SELECT * and alias.* are forbidden, including inside CTEs/subqueries. List authorized columns explicitly; COUNT(*) is allowed.')
+    prompt = SYSTEM.replace("T-SQL", "PostgreSQL" if policy.dialect == "postgres" else "T-SQL") + '\nPOLICY:\n' + '\n'.join(instructions) + "\nToday: " + time.strftime("%Y-%m-%d") + "\nAUTHORIZED_SCHEMA:\n"
     import json
     prompt += json.dumps(list(catalog.tables.values()), ensure_ascii=False)
     def generate(model_client):
@@ -218,13 +232,26 @@ def _run_connected(question, *, principal, client, connection, store, prepared=N
     logger.info("ERP discovery query=%s tenant=%s ok=%s calls=%s tools=%s", query_id,
                 policy.tenant_id, outcome["exec_ok"], outcome["llm_calls"], outcome["tool_calls"])
     if not outcome["exec_ok"] and outcome.get('error_type') == 'no_data':
-        raise NoMatchingData('Không có dữ liệu phù hợp')
+        import re
+        message=('Nguồn CSDL chưa hỗ trợ dữ liệu tài sản' if re.search(r'\btài\s+sản\b',question,re.I)
+                 else 'Không có dữ liệu phù hợp')
+        raise NoMatchingData(message)
+    dependency_errors={'model_unreachable':('MODEL_UNREACHABLE','Không kết nối được mô hình Text2SQL',502),
+        'model_error':('MODEL_ERROR','Mô hình Text2SQL trả lỗi; cần kiểm tra cấu hình mô hình',502),
+        'overloaded':('OVERLOADED','Mô hình Text2SQL đang quá tải',503),
+        'timeout':('TIMEOUT','Quá thời gian xử lý truy vấn CSDL',504)}
+    if not outcome['exec_ok'] and outcome.get('error_type') in dependency_errors:
+        from app.services.integration_errors import IntegrationError
+        code,message,status=dependency_errors[outcome['error_type']]
+        raise IntegrationError(code,message+'; mã truy vấn: '+query_id,status)
     if not outcome["exec_ok"]:
         logger.warning("ERP discovery query=%s error_type=%s error=%s", query_id,
                        outcome.get("error_type"), outcome.get("error"))
         raise ToolError("Chưa tạo được truy vấn ERP hợp lệ trong phạm vi quyền. Hãy làm rõ yêu cầu hoặc báo quản trị kiểm tra log. Mã truy vấn: " + query_id)
     result = outcome["result"]
     warnings = ["SQL đã kiểm tra quyền và khả năng chạy; tính đúng nghiệp vụ vẫn cần đối chiếu định nghĩa chỉ tiêu."]
+    if policy.dialect=='postgres':
+        warnings.append(f'Phạm vi: chỉ dữ liệu đơn vị hiện tại (tenant {policy.tenant_id}); truy vấn tại {observed.isoformat()}. Không chứng minh snapshot lịch sử hoặc cuối kỳ.')
     for source in result["source_tables"]:
         scope = policy.rules[source.lower()]["scope"]
         if scope != "tenant":
@@ -234,6 +261,8 @@ def _run_connected(question, *, principal, client, connection, store, prepared=N
     if result["truncated"]:
         warnings.append("Kết quả vượt giới hạn dòng; đây là phần xem trước, không dùng để suy ra tổng số.")
     return QueryResult(query_id=query_id, question=question,
+        display_title='Dữ liệu nhân sự của đơn vị hiện tại' if policy.dialect=='postgres' else '',
+        scope_tenant_id=policy.tenant_id,observed_at=observed.isoformat(),
         columns=[QueryColumn(name=n, data_type=t) for n, t in zip(result["columns"], result["column_types"])],
         rows=result["rows"], row_count=result["row_count"], truncated=result["truncated"],
         schema_version=catalog.schema_version, policy_version=policy.version, semantic_version=catalog.semantic_version,
@@ -256,9 +285,9 @@ async def query_erp(question: str) -> QueryResult:
             raise NoMatchingData('Không có dữ liệu phù hợp')
         return result
     except NoAuthorizedData as exc:
-        raise IntegrationError('PARTITION_DENIED', str(exc), 403) from exc
+        raise IntegrationError('PERMISSION_DENIED', str(exc), 403) from exc
     except NoMatchingData as exc:
-        raise IntegrationError('NO_CONTEXT', 'Không có dữ liệu phù hợp', 422) from exc
+        raise IntegrationError('NO_CONTEXT', str(exc), 422) from exc
     except ToolError as exc:
         raise IntegrationError('INVALID_REQUEST', str(exc), 422) from exc
 

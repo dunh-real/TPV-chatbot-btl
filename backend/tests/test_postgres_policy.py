@@ -17,14 +17,14 @@ from app.tools.base import ToolError
 POLICY=Path(__file__).parents[1]/'config/erp_sql_policy.postgres.json'
 
 
-def principal(tenant=2, admin=False, permissions=('Hrm.EmployeeProfile.View','Dms.WorkDepartment')):
+def principal(tenant=2, admin=False, permissions=('Ai.DataSource.HumanResource',)):
     return Principal(tenant,'11',access=AccountAccess(11,tenant,'test','Test','',
         permissions=frozenset(permissions),is_static_admin=admin))
 
 
 def snapshot():
     columns={'Id':'INTEGER','TenantId':'INTEGER','IsDeleted':'BOOLEAN','WorkDepartmentId':'INTEGER',
-             'WorkPositionId':'INTEGER','FullName':'TEXT','HireDate':'DATE','IdentityNumber':'TEXT',
+             'EmployeeId':'INTEGER','WorkPositionId':'INTEGER','FullName':'TEXT','HireDate':'DATE','IdentityNumber':'TEXT',
              'BankAccountNumber':'TEXT','Address':'TEXT'}
     tables={}
     for name in ['Hrm_EmployeeProfile','Dms_WorkDepartment']:
@@ -74,8 +74,8 @@ def test_pii_deny_overrides_admin_and_policy_allow(tmp_path):
     secured=SQLPolicy(snapshot(),path,principal(admin=True))
     assert not {'address','identitynumber','bankaccountnumber'} & set(secured.tables['public.hrm_employeeprofile']['columns'])
     for sql in ['SELECT * FROM "Hrm_EmployeeProfile"','WITH x AS (SELECT * FROM "Hrm_EmployeeProfile") SELECT * FROM x']:
-        output,*_=secured.secure(sql,100)
-        assert 'IdentityNumber' not in output and 'BankAccountNumber' not in output
+        with pytest.raises(ToolError):secured.secure(sql,100)
+    with pytest.raises(ToolError):secured.secure('SELECT "IdentityNumber" FROM "Hrm_EmployeeProfile"',100)
 
 
 def test_no_tenant_column_is_not_public():
@@ -94,8 +94,8 @@ def pg(tmp_path, monkeypatch):
     with engine.connect() as conn:
         conn.execute(text('CREATE TABLE "Hrm_EmployeeProfile" ("Id" int, "TenantId" int, "IsDeleted" boolean, "WorkDepartmentId" int, "FullName" text, "IdentityNumber" text)'))
         conn.execute(text('CREATE TABLE "Dms_WorkDepartment" ("Id" int, "TenantId" int, "IsDeleted" boolean, "DisplayName" text)'))
-        conn.execute(text("INSERT INTO \"Hrm_EmployeeProfile\" VALUES (1,2,false,1,'A','PII'),(2,2,false,1,'B','PII'),(1,3,false,1,'other tenant','PII'),(3,NULL,false,1,'host','PII')"))
-        conn.execute(text("INSERT INTO \"Dms_WorkDepartment\" VALUES (1,2,false,'Phòng 100%_Việt'),(1,3,false,'other tenant')"))
+        conn.execute(text("INSERT INTO \"Hrm_EmployeeProfile\" VALUES (1,2,false,1,'A','PII'),(2,2,false,1,'B','PII'),(1,3,false,1,'other tenant','PII'),(3,NULL,false,1,'host','PII'),(9,2,true,1,'deleted','PII')"))
+        conn.execute(text("INSERT INTO \"Dms_WorkDepartment\" VALUES (1,2,false,'Phòng 100%_Việt'),(1,3,false,'other tenant'),(2,2,true,'deleted department')"))
         conn.commit()
         monkeypatch.setattr(get_settings(),'erp_postgres_policy_file',str(POLICY))
         monkeypatch.setattr(get_settings(),'erp_postgres_semantic_file','')
@@ -109,7 +109,7 @@ def pg(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('sql',[
     'SELECT p."Id",d."Id" AS department FROM "Hrm_EmployeeProfile" p JOIN "Dms_WorkDepartment" d ON d."Id"=p."WorkDepartmentId" ORDER BY p."Id"',
-    'WITH x AS (SELECT * FROM "Hrm_EmployeeProfile") SELECT "Id" FROM x ORDER BY "Id"',
+    'WITH x AS (SELECT "Id" FROM "Hrm_EmployeeProfile") SELECT "Id" FROM x ORDER BY "Id"',
     'SELECT "Id" FROM "Hrm_EmployeeProfile" WHERE "Id" IN (SELECT "Id" FROM "Hrm_EmployeeProfile") ORDER BY "Id"',
     'SELECT "Id" FROM "Hrm_EmployeeProfile" WHERE "TenantId"=3 OR 1=1 ORDER BY "Id"',
 ])
@@ -250,24 +250,25 @@ def test_postgres_production_path_closes_transaction_during_model_wait(pg, monke
 def test_be_permission_mapping_has_no_assets_or_viewmine():
     document=json.loads(POLICY.read_text())
     assert set(document['tables']) == {'public.'+n for n in [
-        'Dms_Employee','Dms_TenantInfo','Dms_WorkDepartment','Dms_WorkPosition',
+        'Dms_Employee','Dms_WorkDepartment','Dms_WorkPosition',
         'Hrm_EmployeeProfile','Hrm_EmployeeStatus']}
     assert 'ViewMine' not in json.dumps(document)
     assert 'Asm.' not in json.dumps(document)
     assert all(not r['permissions_any'][0].startswith('AiData.') for r in document['tables'].values())
 
 
-@pytest.mark.parametrize('grants',[(),('AiData.Hrm.EmployeeProfile.View',),('Hrm.EmployeeProfile.ViewMine',),('Asm.Asset.View',)])
+@pytest.mark.parametrize('grants',[(),('AiData.Hrm.EmployeeProfile.View',),('Hrm.EmployeeProfile.ViewMine',),('Asm.Asset.View',),('Hrm.EmployeeProfile.View',),('Dms.Employee',),('Dms.WorkDepartment',),('Dms.WorkPosition',),('Dms.Employee','Dms.WorkDepartment','Dms.WorkPosition','Hrm.EmployeeProfile.View')])
 def test_old_permissions_do_not_grant_postgres_data(grants):
     from app.tools.base import NoAuthorizedData
     with pytest.raises(NoAuthorizedData):SQLPolicy(snapshot(),POLICY,principal(permissions=grants))
 
 
-def test_department_permission_does_not_grant_personnel_profiles():
-    result=SQLPolicy(snapshot(),POLICY,principal(permissions=('Dms.WorkDepartment',)))
-    assert set(result.tables)=={'public.dms_workdepartment'}
-    assert result.rules['public.dms_workdepartment']['scope']=='tenant'
-    assert not result.rules['public.dms_workdepartment']['row_filters']
+def test_source_permission_grants_all_authorized_personnel_tables():
+    result=SQLPolicy(snapshot(),POLICY,principal())
+    assert set(result.tables)=={'public.hrm_employeeprofile','public.dms_workdepartment'}
+    assert all(r['permissions_any']==['Ai.DataSource.HumanResource'] and
+               r['scope_permissions']=={'tenant':['Ai.DataSource.HumanResource']}
+               for r in json.loads(POLICY.read_text())['tables'].values())
 
 
 def test_postgres_admin_uses_effective_abp_permissions():
@@ -279,12 +280,150 @@ def test_postgres_admin_uses_effective_abp_permissions():
 def test_postgres_admin_direct_deny_still_blocks_table():
     from dataclasses import replace
     who=principal(admin=True,permissions=())
-    access=replace(who.access,denied_permissions=frozenset({'Hrm.EmployeeProfile.View'}))
-    result=SQLPolicy(snapshot(),POLICY,replace(who,access=access))
-    assert set(result.tables)=={'public.dms_workdepartment'}
+    access=replace(who.access,denied_permissions=frozenset({'Ai.DataSource.HumanResource'}))
+    from app.tools.base import NoAuthorizedData
+    with pytest.raises(NoAuthorizedData):SQLPolicy(snapshot(),POLICY,replace(who,access=access))
 
 
 def test_postgres_non_admin_without_grants_is_denied():
     from app.tools.base import NoAuthorizedData
     with pytest.raises(NoAuthorizedData):
         SQLPolicy(snapshot(),POLICY,principal(admin=False,permissions=()))
+
+
+@pytest.mark.parametrize('sql',[
+    'SELECT * FROM "Hrm_EmployeeProfile"',
+    'SELECT p.* FROM "Hrm_EmployeeProfile" p',
+    'WITH x AS (SELECT * FROM "Hrm_EmployeeProfile") SELECT count(*) FROM x',
+    'SELECT count(p.*) FROM "Hrm_EmployeeProfile" p',
+    'SELECT "Id" FROM "Hrm_EmployeeProfile" WHERE EXISTS (SELECT * FROM "Dms_WorkDepartment")',
+])
+def test_postgres_wildcards_rejected_before_expansion(sql):
+    with pytest.raises(ToolError,match='SELECT \\*'):policy().secure(sql,10)
+
+
+def test_count_star_and_cte_explicit_columns_are_accepted():
+    for sql in ['SELECT COUNT(*) AS total FROM "Hrm_EmployeeProfile"',
+                'WITH x AS (SELECT "Id" FROM "Hrm_EmployeeProfile") SELECT COUNT(*) FROM x']:
+        output,_,_,_=policy().secure(sql,10)
+        assert 'COUNT(*)' in output and '"IsDeleted" = FALSE' in output
+
+
+@pytest.mark.parametrize('sql',[
+    'SELECT p."Id" FROM "Hrm_EmployeeProfile" p LEFT JOIN "Dms_WorkDepartment" d ON p."WorkDepartmentId"=d."Id"',
+    'WITH x AS (SELECT "Id" FROM "Hrm_EmployeeProfile") SELECT x."Id" FROM x UNION ALL SELECT "Id" FROM "Hrm_EmployeeProfile"',
+    'SELECT "Id" FROM "Hrm_EmployeeProfile" WHERE "Id" IN (SELECT "Id" FROM "Dms_WorkDepartment")',
+])
+def test_tenant_and_soft_delete_injected_into_every_physical_source(sql):
+    output,_,params,_=policy().secure(sql,10)
+    assert output.count('"TenantId" = :__erp_tenant')==2
+    assert output.count('"IsDeleted" = FALSE')==2
+    assert params['__erp_tenant']==2
+
+
+def test_missing_soft_delete_column_fails_closed():
+    snap=snapshot();del snap['tables']['public.hrm_employeeprofile']['columns']['isdeleted']
+    with pytest.raises(ToolError,match='IsDeleted'):SQLPolicy(snap,POLICY,principal())
+
+
+@pytest.mark.parametrize('column',['CreationTime','DeletionTime','EthnicId','IdentityNumber'])
+@pytest.mark.parametrize('clause',['SELECT {c} FROM "Hrm_EmployeeProfile"',
+                                  'SELECT "Id" FROM "Hrm_EmployeeProfile" WHERE {c} IS NOT NULL',
+                                  'SELECT COUNT(*) FROM "Hrm_EmployeeProfile" GROUP BY {c}'])
+def test_unapproved_columns_blocked_in_all_expressions(column,clause):
+    snap=snapshot();snap['tables']['public.hrm_employeeprofile']['columns'][column.lower()]={'name':column,'type':'INTEGER','nullable':True}
+    p=SQLPolicy(snap,POLICY,principal(admin=True))
+    with pytest.raises(ToolError):p.secure(clause.format(c='"'+column+'"'),10)
+
+
+def test_source_provenance_includes_mandatory_soft_delete():
+    p=policy();conditions=p.query_conditions('SELECT "Id" FROM "Hrm_EmployeeProfile"',['public.Hrm_EmployeeProfile'])
+    assert 'public.Hrm_EmployeeProfile.IsDeleted = false' in conditions
+
+
+def test_rejected_sql_audit_has_identity_and_hash_without_literals(caplog):
+    from app.core import runtime
+    token=runtime.request_id.set('policy-regression')
+    try:
+        with pytest.raises(ToolError):policy().secure('SELECT "IdentityNumber" FROM "Hrm_EmployeeProfile" WHERE "FullName"=\'secret-person\'',10)
+    finally:runtime.request_id.reset(token)
+    assert 'tenant=2 user=11 request=policy-regression' in caplog.text
+    assert 'sql_sha256=' in caplog.text and 'stage=column' in caplog.text
+    assert 'secret-person' not in caplog.text
+
+
+def test_postgres_semantics_never_offer_removed_tables_or_columns():
+    import yaml
+    document=json.loads(POLICY.read_text());semantic=yaml.safe_load(POLICY.with_name('erp_semantic.postgres.yaml').read_text())
+    for name,entry in semantic['tables'].items():
+        assert name in document['tables']
+        assert set(entry.get('columns',{}))<=set(document['tables'][name]['columns'])
+        for note in entry.get('caveats',[]):
+            for ref in note.get('requires',[]):
+                table,_,column=ref.rpartition('.')
+                assert column in document['tables'][table]['columns']
+    assert 'EmployeeId' in semantic['tables']['public.Hrm_EmployeeProfile']['columns']
+    assert 'Dms_TenantInfo' not in str(semantic)
+
+
+def test_real_postgres_left_join_retains_row_with_deleted_lookup(pg):
+    conn,store=pg
+    conn.execute(text("INSERT INTO \"Hrm_EmployeeProfile\" VALUES (4,2,false,2,'no active department','PII')"));conn.commit()
+    with read_transaction(conn):
+        p=SQLPolicy(store.refresh(conn),POLICY,principal(),connection=conn)
+        result=GuardedExecutor(conn,p,100).execute('SELECT p."Id",d."DisplayName" AS department FROM "Hrm_EmployeeProfile" p LEFT JOIN "Dms_WorkDepartment" d ON d."Id"=p."WorkDepartmentId" ORDER BY p."Id"')
+    assert result['ok'] and [r[0] for r in result['rows']]==[1,2,4]
+    assert result['rows'][-1]==[4,None]
+
+
+def test_real_postgres_cannot_opt_into_deleted_rows(pg):
+    conn,store=pg
+    with read_transaction(conn):
+        p=SQLPolicy(store.refresh(conn),POLICY,principal(),connection=conn)
+        result=GuardedExecutor(conn,p,100).execute('SELECT "Id" FROM "Hrm_EmployeeProfile" WHERE "IsDeleted"=true OR 1=1 ORDER BY "Id"')
+    assert result['ok'] and result['rows']==[[1],[2]]
+
+
+def test_policy_caps_rows_even_when_configuration_is_larger():
+    p=policy();sql,_,params,_=p.secure('SELECT "Id" FROM "Hrm_EmployeeProfile" LIMIT 9000',9000)
+    assert 'LIMIT' in sql and 1001 in params.values() and 9000 not in params.values()
+    assert GuardedExecutor(None,p,9000).max_rows==1000
+    assert p.query_timeout_seconds==15
+
+
+def test_real_postgres_policy_caps_result_rows(pg):
+    conn,store=pg
+    conn.execute(text('INSERT INTO "Hrm_EmployeeProfile" ("Id","TenantId","IsDeleted") SELECT n,2,false FROM generate_series(100,1104) AS n'));conn.commit()
+    with read_transaction(conn):
+        p=SQLPolicy(store.refresh(conn),POLICY,principal(),connection=conn)
+        result=GuardedExecutor(conn,p,9000).execute('SELECT "Id" FROM "Hrm_EmployeeProfile" ORDER BY "Id" LIMIT 9000')
+    assert result['ok'] and result['row_count']==1000 and len(result['rows'])==1000 and result['truncated']
+
+
+def test_real_postgres_policy_caps_timeout_when_env_is_larger(pg,monkeypatch):
+    conn,_=pg;monkeypatch.setattr(get_settings(),'erp_text2sql_query_timeout',60)
+    with read_transaction(conn,query_timeout=policy().query_timeout_seconds):
+        assert conn.execute(text('SHOW statement_timeout')).scalar()=='15s'
+        assert conn.execute(text('SHOW transaction_read_only')).scalar()=='on'
+
+
+def test_employee_id_is_approved_for_profile_queries():
+    output,_,_,_=policy().secure('SELECT "EmployeeId" FROM "Hrm_EmployeeProfile"',10)
+    assert '"EmployeeId" AS "employeeid"' in output
+
+
+def test_real_postgres_employee_profile_join_retains_employee_without_profile(pg):
+    conn,store=pg
+    conn.execute(text('ALTER TABLE "Hrm_EmployeeProfile" ADD "EmployeeId" integer'))
+    conn.execute(text('UPDATE "Hrm_EmployeeProfile" SET "EmployeeId"="Id"'))
+    conn.execute(text('CREATE UNIQUE INDEX test_current_profile ON "Hrm_EmployeeProfile" ("TenantId","EmployeeId") WHERE "IsDeleted"=false'))
+    conn.execute(text('CREATE TABLE "Dms_Employee" ("Id" integer,"TenantId" integer,"IsDeleted" boolean)'))
+    conn.execute(text('INSERT INTO "Dms_Employee" VALUES (1,2,false),(2,2,false),(3,2,false),(1,3,false),(4,2,true)'))
+    conn.commit()
+    try:
+        with read_transaction(conn):
+            p=SQLPolicy(store.refresh(conn,force=True),POLICY,principal(),connection=conn)
+            result=GuardedExecutor(conn,p,100).execute('SELECT e."Id",p."Id" AS profile FROM "Dms_Employee" e LEFT JOIN "Hrm_EmployeeProfile" p ON p."EmployeeId"=e."Id" ORDER BY e."Id"')
+        assert result['ok'] and result['rows']==[[1,1],[2,2],[3,None]]
+    finally:
+        conn.rollback();conn.execute(text('DROP TABLE "Dms_Employee"'));conn.commit()

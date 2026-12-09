@@ -529,7 +529,7 @@ def query_parts(data: dict[str, Any]) -> QueryParts:
         lam_sach_ket_qua(result)      # nhãn cột luôn đọc được, chữ NFC - dù dữ liệu tới bằng đường nào
         cols, rows = result.get("columns") or [], result.get("rows") or []
         parts.sources += [s for s in result.get("source_tables") or [] if s not in parts.sources]
-        question = noi_dung_cau_hoi(str(result.get("question") or ""))
+        question = noi_dung_cau_hoi(str(result.get('display_title') or result.get("question") or ""))
         if question:
             parts.questions.append(question)
         parts.notes += [("Lưu ý phạm vi dữ liệu", canh_bao_doc_duoc(w)) for w in result.get("warnings") or []]

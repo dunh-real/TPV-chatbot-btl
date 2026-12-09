@@ -270,7 +270,7 @@ async def gan_nhan_cot(result: dict[str, Any], question: str = "") -> dict[str, 
     """
     cols = result.get("columns") or []
     rows = result.get("rows") or []
-    bang = str(result.get("question") or "").strip().split("\n")[0] or question
+    bang = str(result.get('display_title') or result.get("question") or "").strip().split("\n")[0] or question
     tin_hieu = tin_hieu_du_lieu(cols, rows)
     loi: list[str] = []
     for lan in range(1, MAX_LAN_HOI + 1):

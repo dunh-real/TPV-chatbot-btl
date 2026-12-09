@@ -165,7 +165,7 @@ def sources(result,context,params):
             if isinstance(value.get('locator'),dict) and value.get('snippet'):
                 walk({**value['locator'],'text':value['snippet']})
             if value.get('query_id') and value.get('source_tables'):
-                add({k:value[k] for k in ('query_id','source_tables','source_columns','conditions','row_count','truncated','warnings') if k in value})
+                add({k:value[k] for k in ('query_id','source_tables','source_columns','conditions','row_count','truncated','warnings','scope_tenant_id','observed_at') if k in value})
             elif value.get('doc_id') and (value.get('text') or value.get('quote')):
                 doc=str(value['doc_id'])
                 if doc.startswith('sql:') and doc not in context.doc_ids:raise PermissionError('Nguồn ngoài snapshot quyền')

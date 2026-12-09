@@ -371,6 +371,9 @@ async def run_draft_workflow(
     period: str = "",
     content: str = "",
 ) -> dict[str, Any]:
+    if (nguon or 'csdl').strip().lower()=='csdl':
+        from app.services.data_request import preflight_be_data_request
+        preflight_be_data_request(request)
     if template_id is not None:
         from app.services.report_fields import draft_from_mapping
         return await draft_from_mapping(request, template_id, template_version,
@@ -461,11 +464,12 @@ async def run_aggregate_workflow(
     history: list[dict[str, str]] | None = None,
     doc_ids: list[str] | None = None,
     file_id: str = "",
+    nguon: str = 'auto',
 ) -> dict[str, Any]:
     from app.core.config import get_settings
     if get_settings().knowledge_sync_enabled:
         from app.services.report_research import run
-        return await run(request,inputs,doc_ids,file_id,history)
+        return await run(request,inputs,doc_ids,file_id,history,nguon=nguon)
     from app.core.runtime import be_request
     context = be_request.get()
     allowed = list(context.doc_ids) if context else list(doc_ids or [])
@@ -547,6 +551,9 @@ async def run_presentation_workflow(
     theme: str | None = None,
     font: str | None = None,
 ) -> dict[str, Any]:
+    if nguon=='csdl':
+        from app.services.data_request import preflight_be_data_request
+        preflight_be_data_request(request)
     state: PresentationState = {"request": request, "history": history or [],
                                 "inputs": inputs or {}}
     from app.services.presentation_options import resolve_options

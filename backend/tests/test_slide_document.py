@@ -21,6 +21,17 @@ OUTLINE = {"title": "Kết quả thực hiện", "slides": [{"title": "Kết qu�
     {"text": "Hoàn thành 18/20 nhiệm vụ", "source_ids": ["P01"]}]}]}
 
 
+def audit_reply(messages, issues):
+    """Simulate an independent reviewer confirming the supplied real defects."""
+    if 'Xác nhận độc lập' not in messages[0]['content']:
+        return {'issues':issues}
+    payload=json.loads(messages[1]['content'])
+    reasons={(i['slide_number'],i['field']):i['reason'] for i in issues}
+    return {'verdicts':[dict(claim_id=key,verdict='insufficient_evidence',
+        reason=reasons.get((claim['slide_number'],claim['field']),'Không có căn cứ'),
+        unsupported_text=claim['text'],evidence_ids=[]) for key,claim in payload['claims'].items()]}
+
+
 async def test_shorten_only_overlong_item_preserves_sources(monkeypatch):
     data = json.loads(json.dumps(OUTLINE))
     data['slides'][0]['items'].append({'text':'Nội dung dài. '*30, 'source_ids':['P01']})
@@ -224,9 +235,9 @@ def test_title_cannot_borrow_number_from_item_sources():
 
 async def test_semantic_audit_rejects_wrong_metric_even_when_number_exists(monkeypatch):
     class LLM:
-        async def chat_json(self,*args,**kwargs):
-            return {'issues':[{'slide_number':2,'field':'items[0].text',
-                'reason':'Nguồn ghi số tiếp nhận, ý trên slide ghi số hoàn thành.'}]}
+        async def chat_json(self,messages,**kwargs):
+            return audit_reply(messages,[{'slide_number':2,'field':'items[0].text',
+                'reason':'Nguồn ghi số tiếp nhận, ý trên slide ghi số hoàn thành.'}])
     monkeypatch.setattr(doc,'get_llm',LLM)
     with pytest.raises(doc.SourceMismatch) as exc:
         await doc.audit_outline(doc.Outline.model_validate(OUTLINE),BLOCKS)
@@ -299,7 +310,7 @@ async def test_semantic_audit_keeps_all_issues(monkeypatch):
     issues = [dict(slide_number=2,field=f,reason='Không có căn cứ')
               for f in ['title','items[0].text']]
     class LLM:
-        async def chat_json(self,*args,**kwargs):return {'issues':issues}
+        async def chat_json(self,messages,**kwargs):return audit_reply(messages,issues)
     monkeypatch.setattr(doc,'get_llm',LLM)
     with pytest.raises(doc.SourceMismatch) as exc:
         await doc.audit_outline(doc.Outline.model_validate(OUTLINE),BLOCKS)
@@ -352,6 +363,8 @@ async def test_prepare_repairs_new_issue_in_second_round(environment,monkeypatch
     class LLM:
         async def chat_json(self,messages,**kwargs):
             system = messages[0]['content']
+            if 'Xác nhận độc lập' in system:
+                return audit_reply(messages,[dict(slide_number=2,field='title',reason='Tiêu đề cần trung tính')])
             if 'Kiểm chứng dàn ý' in system:
                 audits.append(1)
                 if len(audits) < 3:
@@ -396,8 +409,8 @@ async def test_outline_timeout_is_explicit(monkeypatch):
 @pytest.mark.parametrize('size',[501,1800,4000])
 async def test_long_audit_reason_does_not_discard_issue(monkeypatch,size):
     class LLM:
-        async def chat_json(self,*args,**kwargs):
-            return {'issues':[dict(slide_number=2,field='title',reason='x'*size)]}
+        async def chat_json(self,messages,**kwargs):
+            return audit_reply(messages,[dict(slide_number=2,field='title',reason='x'*size)])
     monkeypatch.setattr(doc,'get_llm',LLM)
     with pytest.raises(doc.SourceMismatch) as exc:
         await doc.audit_outline(doc.Outline.model_validate(OUTLINE),BLOCKS)
@@ -454,7 +467,118 @@ async def test_inherited_evidence_does_not_bypass_semantic_title_check(monkeypat
     outline.slides[0].source_ids=[]
     doc.inherit_title_sources(outline)
     class LLM:
-        async def chat_json(self,*a,**kw):return {'issues':[
-            dict(slide_number=2,field='title',reason='Nguồn không khẳng định vượt kế hoạch')]}
+        async def chat_json(self,messages,**kw):return audit_reply(messages,[
+            dict(slide_number=2,field='title',reason='Nguồn không khẳng định vượt kế hoạch')])
     monkeypatch.setattr(doc,'get_llm',LLM)
     with pytest.raises(doc.SourceMismatch):await doc.audit_outline(outline,BLOCKS)
+
+
+async def test_self_contradicting_issues_do_not_reject_supported_claim(monkeypatch):
+    calls=[]
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            calls.append(messages)
+            if len(calls)==1:
+                return {'issues':[dict(slide_number=2,field='items[0].text',
+                    reason='Nội dung khớp nguồn. Không có lỗi.')]*2}
+            payload=json.loads(messages[1]['content'])
+            assert len(payload['claims'])==1
+            assert 'Không có lỗi' not in messages[1]['content']
+            return {'verdicts':[dict(claim_id='C1',verdict='supported',
+                reason='Diễn đạt lại đúng nguồn',unsupported_text='',
+                evidence_ids=['P01:S1'])]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    await doc.audit_outline(doc.Outline.model_validate(OUTLINE),BLOCKS)
+    assert len(calls)==2
+
+
+async def test_approximate_number_is_supported_when_source_preserves_same_qualification(monkeypatch):
+    blocks=[dict(id='P01',text='Toàn bộ số tiền gần 40 triệu đồng được ghi nhận.')]
+    outline=doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].items[0].text='Số tiền gần 40 triệu đồng'
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            if 'Xác nhận độc lập' not in messages[0]['content']:
+                return {'issues':[dict(slide_number=2,field='items[0].text',
+                    reason='Nguồn không có con số chính xác. Tuy nhiên gần 40 triệu là khớp, không có lỗi.')]}
+            return {'verdicts':[dict(claim_id='C1',verdict='supported',
+                reason='Giữ nguyên mức xấp xỉ của nguồn',unsupported_text='',evidence_ids=['P01:S1'])]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    doc.validate_outline(outline,blocks)
+    await doc.audit_outline(outline,blocks)
+
+
+@pytest.mark.parametrize('bad',[
+    {'verdicts':[]},
+    {'verdicts':[dict(claim_id='C2',verdict='supported',reason='Đúng',unsupported_text='',
+                     evidence_ids=['P01:S1'])]},
+    {'verdicts':[dict(claim_id='C1',verdict='supported',reason='Đúng',unsupported_text='',evidence_ids=[])]},
+    {'verdicts':[dict(claim_id='C1',verdict='supported',reason='Đúng',unsupported_text='',
+                     evidence_ids=['P01:S999'])]},
+    {'verdicts':[dict(claim_id='C1',verdict='supported',reason='Đúng',unsupported_text='',
+                     evidence_ids=['P99:S1'])]},
+    {'verdicts':[dict(claim_id='C1',verdict='insufficient_evidence',reason='Sai',
+                     unsupported_text='claim không tồn tại',evidence_ids=[])]},
+    {'verdicts':[dict(claim_id='C1',verdict='supported',reason='Đúng',
+                     unsupported_text='Hoàn thành',evidence_ids=['P01:S1'])]},
+])
+async def test_invalid_confirmation_is_model_error_not_document_failure(monkeypatch,bad):
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            if 'Xác nhận độc lập' in messages[0]['content']:return bad
+            return {'issues':[dict(slide_number=2,field='items[0].text',reason='Nghi vấn')]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(ValueError) as exc:
+        await doc.audit_outline(doc.Outline.model_validate(OUTLINE),BLOCKS)
+    assert not isinstance(exc.value,doc.SourceMismatch)
+
+
+async def test_confirmation_preserves_real_issue_and_dismisses_false_alarm(monkeypatch):
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            if 'Xác nhận độc lập' not in messages[0]['content']:
+                return {'issues':[dict(slide_number=2,field=f,reason='Nghi vấn')
+                                  for f in ['title','items[0].text']]}
+            return {'verdicts':[
+                dict(claim_id='C1',verdict='contradicted',reason='Nguồn không ghi vượt kế hoạch',
+                     unsupported_text='vượt kế hoạch',evidence_ids=[]),
+                dict(claim_id='C2',verdict='supported',reason='Đúng',unsupported_text='',
+                     evidence_ids=['P01:S1'])]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    outline=doc.Outline.model_validate(OUTLINE);outline.slides[0].title='Hoàn thành vượt kế hoạch'
+    with pytest.raises(doc.SourceMismatch) as exc:await doc.audit_outline(outline,BLOCKS)
+    assert len(exc.value.issues)==1
+    assert exc.value.issue['verdict']=='contradicted'
+    assert exc.value.issue['field']=='title'
+
+
+async def test_confirmation_cannot_borrow_another_claims_source(monkeypatch):
+    blocks=BLOCKS+[dict(id='P02',text='Nguồn khác, không được ý này dẫn.')]
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            if 'Xác nhận độc lập' not in messages[0]['content']:
+                return {'issues':[dict(slide_number=2,field='items[0].text',reason='Nghi vấn')]}
+            return {'verdicts':[dict(claim_id='C1',verdict='supported',reason='Đúng',unsupported_text='',
+                evidence_ids=['P02:S1'])]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(ValueError,match='trích nguồn'):
+        await doc.audit_outline(doc.Outline.model_validate(OUTLINE),blocks)
+
+
+async def test_bad_confirmation_returns_502_without_repairing_document(environment,monkeypatch):
+    from app.services.integration_errors import IntegrationError
+    source_file();blocks=doc.read_source('upload:source.docx');calls=[]
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            system=messages[0]['content'];calls.append(system)
+            if 'Xác nhận độc lập' in system:return {'verdicts':[]}
+            if 'Kiểm chứng dàn ý' in system:
+                return {'issues':[dict(slide_number=2,field='items[0].text',reason='Nghi vấn')]}
+            value=json.loads(json.dumps(OUTLINE))
+            value['slides'][0]['source_ids']=[blocks[0]['id']]
+            value['slides'][0]['items'][0]['source_ids']=[blocks[0]['id']]
+            return value
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(IntegrationError) as exc:await doc.prepare('upload:source.docx','Tạo slide')
+    assert exc.value.status==502 and exc.value.code=='MODEL_ERROR'
+    assert not any('Sửa cục bộ' in c for c in calls)

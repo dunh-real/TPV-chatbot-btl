@@ -5,7 +5,7 @@ from app.core.config import get_settings
 
 
 @contextmanager
-def read_transaction(connection):
+def read_transaction(connection, *, query_timeout=None):
     if connection.dialect.name != "postgresql":
         yield connection
         return
@@ -13,7 +13,10 @@ def read_transaction(connection):
     savepoint = None
     try:
         connection.execute(text("SET TRANSACTION READ ONLY"))
-        timeout_ms = max(1, int(get_settings().erp_text2sql_query_timeout * 1000))
+        seconds=get_settings().erp_text2sql_query_timeout
+        if query_timeout is not None:
+            seconds=min(seconds,query_timeout)
+        timeout_ms = max(1, int(seconds * 1000))
         connection.execute(text("SELECT set_config('statement_timeout', :timeout, true)"),
                            {"timeout": str(timeout_ms)})
         connection.execute(text("SELECT set_config('lock_timeout', :timeout, true)"),

@@ -25,7 +25,7 @@ def query_sections(results):
     sections = []
     for index, result in enumerate(results):
         query, data = table(result)
-        sections.append({"id": f"erp_{index}", "kind": "table" if query.rows else "data", "title": query.question.splitlines()[0][:200],
+        sections.append({"id": f"erp_{index}", "kind": "table" if query.rows else "data", "title": query.display_title or query.question.splitlines()[0][:200],
             "paragraphs": ["Nguồn số liệu: ERP.", *query.warnings,
                            *([] if query.rows else ["Không có dữ liệu thỏa điều kiện truy vấn."])],
             "table": data if query.rows else None, "image": None, "image_caption": "",

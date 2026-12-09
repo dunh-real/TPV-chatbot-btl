@@ -113,7 +113,7 @@ async def aggregate(request: AggregateRequest) -> AggregateResponse:
     đều đối chiếu được với nó.
     """
     result = await run_aggregate_workflow(request.request, inputs=request.inputs,
-        history=request.history, doc_ids=request.doc_ids, file_id=request.file_id)
+        history=request.history, doc_ids=request.doc_ids, file_id=request.file_id,nguon=request.nguon)
     if result.get("output_path") and not result.get("download_url"):
         result["download_url"] = f"/api/reports/download/{quote(Path(result['output_path']).name)}"
     return AggregateResponse(**result)

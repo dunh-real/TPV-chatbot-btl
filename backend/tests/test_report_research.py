@@ -169,7 +169,7 @@ async def setup_db(env,monkeypatch,rows=None,truncated=False):
     cfg,context,who,client=env
     cfg.erp_database_url='postgresql+psycopg://not-used'
     cfg.erp_postgres_policy_file=str(Path(__file__).parents[1]/'config/erp_sql_policy.postgres.json')
-    user=replace(who,permissions=who.permissions|{'Hrm.EmployeeProfile.View'})
+    user=replace(who,permissions=who.permissions|{'Ai.DataSource.HumanResource'})
     result=QueryResult(query_id='q1',question='Quân số tháng 11/2026',columns=[
         QueryColumn(name='entity',data_type='text',label='Đơn vị'),
         QueryColumn(name='quantity',data_type='int',label='Quân số',unit='người')],
@@ -192,7 +192,7 @@ async def test_database_only_full_table_and_bound_fact(env,monkeypatch):
     assert result['data']['facts'][0]['value']=='20' and result['coverage'][0]['complete']
     assert result['data']['queries'][0]['query_id']=='q1'
     assert any(s['table'] for s in result['sections'])
-    assert 'Quân số tháng 11/2026' in fetch.call_args.args[0]
+    assert 'Quân số Đơn vị A tháng 11/2026' in fetch.call_args.args[0]
 
 
 async def test_mixed_sources_keep_conflicts_and_never_sum_them(file_env,monkeypatch):
@@ -337,7 +337,7 @@ async def test_postgres_research_to_background_delivery_with_real_query(env,monk
     cfg.erp_postgres_policy_file=str(Path(__file__).parents[1]/'config/erp_sql_policy.postgres.json')
     cfg.erp_postgres_semantic_file='';cfg.erp_schema_file=str(Path(cfg.upload_dir)/'schema.json')
     cfg.erp_sql_log_dir=str(Path(cfg.upload_dir)/'sql_logs')
-    user=replace(who,permissions=who.permissions|{'Hrm.EmployeeProfile.View'})
+    user=replace(who,permissions=who.permissions|{'Ai.DataSource.HumanResource'})
     monkeypatch.setattr('app.services.knowledge_db.find_access',lambda *a:user)
     engine=create_engine(url)
     with engine.begin() as connection:
@@ -381,3 +381,150 @@ async def test_upload_ownership_and_same_filename_cannot_cross_users(env):
     assert first.path.read_bytes()==b'owner A'
     ref=storage.save_upload(b'long','a'*240+'.txt')
     assert storage.resolve(ref.file_id).path==ref.path
+
+
+async def test_explicit_database_source_without_permission_is_403(env,monkeypatch):
+    from app.services.integration_errors import IntegrationError
+    cfg,_,_,_=env;cfg.erp_database_url='postgresql+psycopg://not-used'
+    cfg.erp_postgres_policy_file=str(Path(__file__).parents[1]/'config/erp_sql_policy.postgres.json')
+    monkeypatch.setattr(research,'ask',AsyncMock(side_effect=AssertionError('planner must not run')))
+    with pytest.raises(IntegrationError) as exc:await research.run('Số cán bộ',nguon='csdl')
+    assert exc.value.status==403 and exc.value.code=='PERMISSION_DENIED'
+
+
+@pytest.mark.parametrize('code,status',[('MODEL_UNREACHABLE',502),('PERMISSION_DENIED',403),('NO_CONTEXT',422)])
+async def test_database_errors_are_not_missing_input(env,monkeypatch,code,status):
+    from app.core.context import Principal,use_principal
+    from app.services.integration_errors import IntegrationError
+    cfg,_,_,_=env
+    user,fetch=await setup_db(env,monkeypatch)
+    error=IntegrationError(code,'Nguồn CSDL chưa hỗ trợ dữ liệu tài sản' if code=='NO_CONTEXT' else 'Lỗi nguồn',status)
+    fetch.side_effect=error
+    model(monkeypatch,{'ResearchPlan':plan('database')})
+    with use_principal(Principal(2,'11',access=user)),pytest.raises(IntegrationError) as exc:
+        await research.run('Số cán bộ',nguon='csdl')
+    assert exc.value is error
+
+
+async def test_explicit_database_source_does_not_read_attachments(file_env,monkeypatch):
+    from app.core.context import Principal,use_principal
+    from app.services.integration_errors import IntegrationError
+    env,file=file_env;user,fetch=await setup_db(env,monkeypatch)
+    monkeypatch.setattr(research,'load_attachment',AsyncMock(side_effect=AssertionError('file must not be read')))
+    async def check(r,op):
+        assert op.source=='database' and r.file_id=='' and r.doc_ids==[]
+        raise IntegrationError('NO_CONTEXT','test finished before generation',422)
+    monkeypatch.setattr(research,'gather_database',check)
+    monkeypatch.setattr(research,'ask',AsyncMock(side_effect=AssertionError('planner must not run')))
+    with use_principal(Principal(2,'11',access=user)),pytest.raises(IntegrationError):
+        await research.run('Số cán bộ',file_id='upload:report.txt',nguon='csdl')
+
+
+def test_aggregate_source_schema_defaults_and_rejects_unknown_source():
+    from app.schemas.reports import AggregateRequest
+    from pydantic import ValidationError
+    assert AggregateRequest(request='report').nguon=='auto'
+    assert AggregateRequest(request='report',nguon='csdl').model_dump()['nguon']=='csdl'
+    with pytest.raises(ValidationError):AggregateRequest(request='report',nguon='arbitrary')
+
+
+async def test_database_quote_repair_uses_bound_facts_without_weakening_citations(env,monkeypatch):
+    from app.core.context import Principal,use_principal
+    user,fetch=await setup_db(env,monkeypatch)
+    bad=dict(title='Báo cáo',sections=[dict(title='Quân số',claims=[dict(
+        text='Đơn vị A có quân số 20 người',mode='quote',evidence_ids=['s1'])])])
+    good=dict(title='Báo cáo',sections=[dict(title='Quân số',fact_ids=['f1'])])
+    calls=model(monkeypatch,{'ResearchPlan':plan('database'),'ResearchDraft':[bad,good],
+        'EvidenceReview':dict(supported=True,sufficient=True)})
+    with use_principal(Principal(2,'11',access=user)):
+        result=await research.run('Quân số hiện tại',nguon='csdl')
+    drafts=[data for name,data in calls if name=='ResearchDraft']
+    assert result['output_path'] and result['data']['facts'][0]['value']=='20'
+    assert len(drafts)==2 and 'nguyên văn' in drafts[1]['feedback']['validation_error']
+
+
+@pytest.mark.parametrize('supported',[True,False])
+async def test_sql_prose_mode_normalization_still_requires_semantic_review(env,monkeypatch,supported):
+    from app.core.context import Principal,use_principal
+    user,_=await setup_db(env,monkeypatch)
+    value=dict(title='Báo cáo',sections=[dict(title='Thống kê',fact_ids=['f1'],claims=[dict(
+        text='Bảng tổng hợp trình bày số liệu nhân sự theo đơn vị',mode='quote',evidence_ids=['s1'])])])
+    calls=model(monkeypatch,{'ResearchPlan':plan('database'),'ResearchDraft':value,
+        'EvidenceReview':dict(supported=supported,sufficient=supported,issues=[] if supported else ['Diễn giải chưa đủ căn cứ'])})
+    with use_principal(Principal(2,'11',access=user)):
+        result=await research.run('Thống kê hiện tại',nguon='csdl')
+    assert any(name=='EvidenceReview' and data['draft']['sections'][0]['claims'][0]['mode']=='summary' for name,data in calls)
+    assert bool(result['output_path'])==supported
+
+
+async def test_review_issues_override_supported_flag_and_numeric_feedback_reaches_repair(env,monkeypatch):
+    from app.core.context import Principal,use_principal
+    user,_=await setup_db(env,monkeypatch)
+    value=dict(title='Báo cáo',sections=[dict(title='Thống kê',fact_ids=['f1'])])
+    issue='So sánh 20 với 30 chưa được nguồn hỗ trợ'
+    calls=model(monkeypatch,{'ResearchPlan':plan('database'),'ResearchDraft':value,
+        'EvidenceReview':[dict(supported=True,sufficient=True,issues=[issue]),dict(supported=True,sufficient=True)]})
+    with use_principal(Principal(2,'11',access=user)):
+        result=await research.run('Thống kê hiện tại',nguon='csdl')
+    drafts=[data for name,data in calls if name=='ResearchDraft']
+    assert len(drafts)==2 and drafts[1]['feedback']['issues']==[issue]
+    assert result['output_path']
+    assert issue not in str(result['sections'])
+
+
+async def test_current_database_plan_does_not_ask_for_period(env,monkeypatch):
+    from app.core.context import Principal,use_principal
+    user,_=await setup_db(env,monkeypatch)
+    r=research.Research('Số cán bộ theo phòng ban và chức danh hiện tại',[],'',{},source_mode='csdl')
+    monkeypatch.setattr(research,'ask',AsyncMock(side_effect=AssertionError('unnecessary planner')))
+    with use_principal(Principal(2,'11',access=user)):
+        p=await research.plan(r,['database'])
+    assert not p.clarification and p.requests[0].source=='database'
+    assert r.observed.isoformat() in p.requests[0].question
+
+
+async def test_requested_month_title_can_export_without_unbound_business_numbers(env,monkeypatch):
+    from app.core.context import Principal,use_principal
+    user,_=await setup_db(env,monkeypatch)
+    value=dict(title='Báo cáo tháng 12/2026',sections=[dict(title='Kết quả tháng 12/2026',fact_ids=['f1'])])
+    model(monkeypatch,{'ResearchDraft':value,'EvidenceReview':dict(supported=True,sufficient=True)})
+    with use_principal(Principal(2,'11',access=user)):
+        result=await research.run('Tổng hợp cán bộ tháng 12/2026',nguon='csdl')
+    assert result['output_path']
+
+
+async def test_failed_review_keeps_safe_sql_provenance(env,monkeypatch):
+    from app.core.context import Principal,use_principal
+    user,_=await setup_db(env,monkeypatch)
+    model(monkeypatch,{'ResearchPlan':plan('database'),
+        'ResearchDraft':dict(title='Báo cáo',sections=[dict(title='Kết quả',fact_ids=['f1'])]),
+        'EvidenceReview':dict(supported=False,sufficient=False,missing=['Cần nguồn lịch sử'])})
+    with use_principal(Principal(2,'11',access=user)):
+        result=await research.run('Báo cáo hiện tại',nguon='csdl')
+    assert not result['output_path'] and result['missing_input']
+    assert result['sources'][0]['query_id']=='q1' and result['coverage']
+    assert 'rows' not in result['data']['queries'][0]
+    assert 'lịch sử' in result['final_answer']
+
+
+@pytest.mark.parametrize('supported',[True,False])
+async def test_database_bad_prose_falls_back_to_bound_facts_and_still_reviews(env,monkeypatch,supported):
+    from app.core.context import Principal,use_principal
+    user,_=await setup_db(env,monkeypatch)
+    bad=dict(title='Báo cáo',sections=[dict(title='Quân số',claims=[dict(text='Có 999 người',mode='summary',evidence_ids=['s1'])])])
+    calls=model(monkeypatch,{'ResearchPlan':{**plan('database'),'requests':[]},'ResearchDraft':bad,'EvidenceReview':dict(supported=supported,sufficient=supported)})
+    with use_principal(Principal(2,'11',access=user)):
+        result=await research.run('Quân số hiện tại',nguon='csdl')
+    assert bool(result['output_path'])==supported and '999' not in result['final_answer']
+    reviews=[data for name,data in calls if name=='EvidenceReview']
+    assert len(reviews)==1 and reviews[0]['draft']['sections'][0]['fact_ids']==['f1']
+    assert len([1 for name,_ in calls if name=='ResearchDraft'])==2
+
+
+async def test_mixed_report_does_not_send_attachment_asset_request_to_sql_guard(env,monkeypatch):
+    from app.schemas.report_research import SourceRequest
+    user,fetch=await setup_db(env,monkeypatch)
+    r=research.Research('Tổng hợp nhân sự từ CSDL và tài sản từ file',[],'',{})
+    op=SourceRequest(source='database',question='Số cán bộ hiện tại',purpose='Nhân sự')
+    await research.gather_database(r,op)
+    assert fetch.call_args.args==('Số cán bộ hiện tại',)

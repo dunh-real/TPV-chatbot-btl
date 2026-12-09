@@ -29,6 +29,9 @@ class QueryResult(BaseModel):
     conditions: list[str] = Field(default_factory=list)
     result_status: Literal["complete", "empty", "preview"] = "complete"
     warnings: list[str] = Field(default_factory=list)
+    display_title: str = ''
+    scope_tenant_id: int | None = None
+    observed_at: str = ''
 
     @field_serializer("rows", when_used="json")
     def serialize_rows(self, rows):

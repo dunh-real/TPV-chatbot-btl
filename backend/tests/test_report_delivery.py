@@ -44,7 +44,7 @@ async def env(tmp_path,monkeypatch):
 
 def export_function(cfg):
     @ai_outputs.tracked_workflow('Aggregate')
-    async def report(request,doc_ids=None,inputs=None,history=None,file_id=''):
+    async def report(request,doc_ids=None,inputs=None,history=None,file_id='',nguon='auto'):
         from app.agents.progress import emit
         emit('delivery_stage',stage='gathering_sources')
         path=Path(cfg.output_dir)/'report__t2.docx';path.write_bytes(b'docx-test')

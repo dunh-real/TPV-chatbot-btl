@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import logging
 from copy import deepcopy
 from pathlib import Path
 from typing import Literal
@@ -16,6 +18,8 @@ from sqlglot.optimizer.scope import traverse_scope
 from app.core.context import current_principal
 from app.services.erp_sql_catalog import fingerprint
 from app.tools.base import ToolError, NoAuthorizedData
+
+logger = logging.getLogger(__name__)
 
 def _chuoi_unicode(node: exp.Expression) -> exp.Expression:
     """'Tồn cuối kỳ' -> N'Tồn cuối kỳ'. Chuỗi không có tiền tố N là varchar theo code page của DB:
@@ -63,6 +67,10 @@ class PolicyDocument(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: str
     tables: dict[str, Rule]
+    require_soft_delete: bool = False
+    reject_wildcards: bool = False
+    max_rows: int = Field(default=20000, ge=1, le=20000)
+    query_timeout_seconds: float | None = Field(default=None, gt=0, le=120)
     # Nếu khai tài khoản thì chỉ được đọc các bảng/cột/dòng trong mục của tài khoản đó.
     users: dict[str, dict[str, UserScope]] = {}
     # Cột nghiệp vụ bổ sung cho Admin; không tự mở bảng/cột mới từ schema.
@@ -80,9 +88,14 @@ class SQLPolicy:
         if type(principal.tenant_id) is not int or access.tenant_id != principal.tenant_id:
             raise ToolError("Tenant của tài khoản ERP không hợp lệ hoặc không khớp request")
         document = PolicyDocument.model_validate(json.loads(Path(path).read_text(encoding="utf-8")))
+        self.require_soft_delete = document.require_soft_delete
+        self.reject_wildcards = document.reject_wildcards
+        self.max_rows = document.max_rows
+        self.query_timeout_seconds = document.query_timeout_seconds
         self.dialect = "postgres" if snapshot["database"]["dialect"] == "postgresql" else "tsql"
         self.default_schema = "public" if self.dialect == "postgres" else "dbo"
         self.version = document.version + ":" + fingerprint(document.model_dump())[:16]
+        self.user_id = access.user_id
         self.tenant_id, self.tables, self.rules = principal.tenant_id, {}, {}
         self.group = None
         group = None
@@ -150,6 +163,8 @@ class SQLPolicy:
             tenant = rule.tenant_column.lower()
             if tenant not in snapshot["tables"][key]["columns"] or not table["columns"]:
                 raise ToolError("Schema thay đổi làm mất cột bắt buộc của chính sách ERP; cần quản trị kiểm tra")
+            if self.require_soft_delete and 'isdeleted' not in snapshot['tables'][key]['columns']:
+                raise ToolError('Schema thiếu IsDeleted bắt buộc của chính sách ERP')
             filters = list((scoped.row_filters if scoped else {}).items())
             scope_name = grouped.scope
             filters.extend(grouped.row_filters.items())
@@ -161,6 +176,7 @@ class SQLPolicy:
             if any(c.lower() not in snapshot["tables"][key]["columns"] for c, _ in filters):
                 raise ToolError("Chính sách giới hạn dòng dùng cột không tồn tại")
             self.rules[key] = {"tenant_column": rule.tenant_column, "row_filters": filters,
+                "soft_delete_column": snapshot['tables'][key]['columns']['isdeleted']['name'] if self.require_soft_delete else None,
                 "scope": scope_name,
                 "lookup_columns": [c.lower() for c in rule.lookup_columns if c.lower() in table["columns"]]}
             table["meaning"] = rule.meaning
@@ -211,6 +227,8 @@ class SQLPolicy:
         tree = self._qualified_input(sql)
         result = [name + "." + self.rules[name.lower()]["tenant_column"] + " = :__erp_tenant" for name in sources]
         for name in sources:
+            if self.rules[name.lower()]['soft_delete_column']:
+                result.append(name+'.'+self.rules[name.lower()]['soft_delete_column']+' = false')
             result.extend(name + "." + column + " IN (:policy_values)" for column, _ in self.rules[name.lower()]["row_filters"])
         # Provenance describes conditions without exposing literal values from the question.
         for node in tree.walk():
@@ -225,23 +243,38 @@ class SQLPolicy:
     def predicate(self, key):
         rule = self.rules[key]
         clauses = [exp.column(rule["tenant_column"], quoted=self.dialect == "postgres").eq(exp.Placeholder(this="__erp_tenant"))]
+        if rule['soft_delete_column']:
+            value=exp.false() if self.dialect=='postgres' else exp.Literal.number(0)
+            clauses.append(exp.column(rule['soft_delete_column'],quoted=self.dialect=='postgres').eq(value))
         for column, values in rule["row_filters"]:
             clauses.append(exp.column(column, quoted=self.dialect == "postgres").isin(*values) if values else exp.false())
         return exp.and_(*clauses)
 
     def secure(self, sql: str, max_rows: int):
         """Trả SQL đã giới hạn quyền, bản dùng binding, tham số và bảng nguồn."""
+        stage='parse'
         try:
+            max_rows=min(max_rows,self.max_rows)
             if not isinstance(sql, str) or not sql.strip() or len(sql) > 64000:
                 raise ValueError("SQL rỗng hoặc quá dài")
             trees = [t for t in sqlglot.parse(sql, read=self.dialect) if t is not None]
             if len(trees) != 1 or not isinstance(trees[0], (exp.Select, exp.Union, exp.Intersect, exp.Except)):
                 raise ValueError("Chỉ chấp nhận một SELECT hoặc WITH ... SELECT")
             tree = trees[0]
+            stage='wildcard'
+            if self.reject_wildcards:
+                for star in tree.find_all(exp.Star):
+                    # COUNT(*) counts rows without exposing wildcard columns.
+                    if (isinstance(star.parent, exp.Count) and star.parent.this is star
+                            and not any(value is not None for value in star.args.values())):
+                        continue
+                    raise ValueError('Không cho phép SELECT * hoặc alias.*; hãy liệt kê cột được cấp phép')
+            stage='structure'
             for name in ("Insert", "Update", "Delete", "Merge", "Into", "Create", "Drop", "Alter", "Command", "Execute", "Lock", "Parameter", "Placeholder", "Hint", "WithTableHint", "Collate", "Copy", "Set", "Transaction", "Commit", "Rollback", "Grant", "Revoke", "Use", "Pragma"):
                 cls = getattr(exp, name, None)
                 if cls and tree.find(cls):
                     raise ValueError(f"Cấu trúc SQL bị cấm: {name}")
+            stage='function'
             for fn in tree.find_all(exp.Func):
                 name = fn.name.upper() if isinstance(fn, exp.Anonymous) else fn.sql_name().upper()
                 # SQLGlot chèn CAST ngày khi đọc DATEDIFF/DATEADD T-SQL.
@@ -249,6 +282,7 @@ class SQLPolicy:
                     name not in SAFE_FUNCTIONS and not isinstance(fn, exp.TimeStrToTime)
                 ):
                     raise ValueError(f"Hàm SQL chưa được cấp phép: {name}")
+            stage='table'
             for table in tree.find_all(exp.Table):
                 if not isinstance(table.this, exp.Identifier) or table.catalog:
                     raise ValueError("Không cho phép nguồn ngoài DB hoặc table function")
@@ -266,6 +300,7 @@ class SQLPolicy:
                 if key not in self.tables:
                     raise ValueError("Bảng nằm ngoài quyền truy cập")
                 table.set("db", exp.to_identifier(self.tables[key]["schema"]))
+            stage='column'
             tree = qualify(tree, dialect=self.dialect, schema=self.schema, validate_qualify_columns=True)
             sources = set()
             for table in physical_tables(tree):
@@ -279,6 +314,7 @@ class SQLPolicy:
                 table.replace(projection.where(self.predicate(key)).subquery(table.alias_or_name))
             if not sources:
                 raise ValueError("Truy vấn ERP phải sử dụng ít nhất một bảng được cấp quyền")
+            stage='limit'
             limit = tree.args.get("limit")
             if limit:
                 count = limit.expression
@@ -303,4 +339,9 @@ class SQLPolicy:
             binding = tree.transform(lambda n: exp.Parameter(this=exp.Var(this="__erp_tenant")) if isinstance(n, exp.Placeholder) else n)
             return tree.sql(dialect="tsql"), binding.sql(dialect="tsql"), {"__erp_tenant": self.tenant_id}, sorted(sources)
         except Exception as exc:
+            from app.core import runtime
+            # Correlate rejected SQL without storing literals, prompts or driver errors.
+            fingerprint=hashlib.sha256(sql.encode()).hexdigest() if isinstance(sql,str) else 'invalid'
+            logger.warning('ERP SQL rejected tenant=%s user=%s request=%s stage=%s sql_sha256=%s',
+                self.tenant_id,self.user_id,runtime.request_id.get(),stage,fingerprint)
             raise ToolError(f"SQL không qua kiểm tra quyền/cấu trúc: {str(exc)[:240]}") from exc

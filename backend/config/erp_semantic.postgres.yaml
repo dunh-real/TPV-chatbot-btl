@@ -1,28 +1,21 @@
-# PostgreSQL: nguồn nghiệp vụ BE xác nhận ngày 09/12/2026.
-# Schema/FK đã đối chiếu trên server; quyền bảng/cột do policy quyết định.
-version: "4-be-personnel-20261209"
+# PostgreSQL: allowlist BE ngày 09/12/2026; quyền thực thi do policy quyết định.
+version: "6-be-human-resource-20261209"
 tables:
   public.Dms_Employee:
-    meaning: Danh sách cán bộ/nhân viên. Một dòng là một nhân viên, UserId liên kết tài khoản BE.
+    meaning: Danh sách cán bộ hiện tại. Một dòng là một nhân viên; dùng Id để đếm cán bộ. Hồ sơ hiện hành liên kết bằng Hrm_EmployeeProfile.EmployeeId, không nối bằng tên hoặc mã.
     columns:
-      Id: Khóa nhân viên; khác Id của hồ sơ nhân sự và UserId tài khoản.
-      UserId: Tài khoản liên kết; chỉ dùng để xác định đúng người dùng.
+      Id: Khóa nhân viên; không đồng nhất với khóa hồ sơ nhân sự.
       Code: Mã nhân viên.
       FullName: Họ tên nhân viên.
       WorkDepartmentId: Phòng ban hiện tại, FK đến Dms_WorkDepartment.Id.
       WorkPositionId: Chức vụ hiện tại, FK đến Dms_WorkPosition.Id.
     caveats:
-      - text: Thống kê cán bộ theo phòng ban đếm nhân viên theo Id, LEFT JOIN để giữ nhân viên chưa gán phòng; nhóm theo khóa và tên phòng. Không cần nối hồ sơ nhân sự nếu chỉ đếm cán bộ.
+      - text: Thống kê cán bộ theo phòng ban đếm nhân viên theo Id; LEFT JOIN để giữ nhân viên chưa gán phòng, nhóm theo cả khóa và tên phòng. Không cần nối hồ sơ nếu chỉ đếm cán bộ.
         requires: [public.Dms_Employee.Id, public.Dms_Employee.WorkDepartmentId, public.Dms_WorkDepartment.Id]
-      - text: Danh sách hiện tại không chứng minh cơ cấu ở một tháng lịch sử. CreationTime là ngày tạo bản ghi, không phải ngày vào làm hay ngày điều chuyển.
-        requires: [public.Dms_Employee.CreationTime]
-  public.Dms_TenantInfo:
-    meaning: Thông tin đơn vị trong tenant. Không tự suy ra tên đơn vị nếu schema không có trường tương ứng.
-    columns:
-      TenantId: Thuê bao sở hữu bản ghi.
-      TenantParentId: Liên kết đơn vị cha, không mở quyền đọc tenant cha hoặc tenant con.
+      - text: Danh sách hiện tại không chứng minh cơ cấu ở một tháng lịch sử. Nếu cần số liệu tại thời điểm quá khứ mà thiếu nguồn lịch sử, trả thiếu dữ liệu; không thay bằng cơ cấu hiện tại.
+        requires: [public.Dms_Employee.Id]
   public.Dms_WorkDepartment:
-    meaning: Danh mục phòng ban của tenant, có cấu trúc cha/con.
+    meaning: Danh mục phòng ban hiện tại của tenant, có cấu trúc cha/con. Quan hệ cha/con không mở quyền đọc tenant khác.
     columns:
       Id: Khóa phòng ban.
       ParentId: Khóa phòng ban cha.
@@ -36,17 +29,19 @@ tables:
       Name: Tên chức vụ.
       Code: Mã chức vụ.
   public.Hrm_EmployeeProfile:
-    meaning: Hồ sơ nhân sự liên kết nhân viên bằng EmployeeId. Không mặc định mỗi nhân viên chỉ có một hồ sơ nếu chưa có ràng buộc xác nhận.
+    meaning: Hồ sơ hiện hành. DB bảo đảm tối đa một hồ sơ chưa xóa cho mỗi nhân viên trong tenant bằng UNIQUE (TenantId, EmployeeId) WHERE IsDeleted=false. Không cần chọn hồ sơ mới nhất; không đoán liên kết bằng tên/mã.
     columns:
-      EmployeeId: FK đến Dms_Employee.Id.
+      EmployeeId: Khóa liên kết Dms_Employee.Id; hồ sơ hiện hành duy nhất trong tenant khi chưa xóa.
       EmploymentStatusId: FK đến Hrm_EmployeeStatus.Id.
-      HireDate: Ngày vào làm ghi nhận trong hồ sơ, không thay bằng CreationTime.
-      ResignationDate: Ngày nghỉ; quy tắc tính tại ngày chốt cần BE xác nhận.
+      HireDate: Ngày vào làm ghi nhận trong hồ sơ; không suy từ ngày tạo bản ghi.
+      ResignationDate: Ngày nghỉ; quy tắc tính tại ngày chốt cần được xác nhận.
       WorkDepartmentId: Phòng ban trên hồ sơ hiện tại, không phải snapshot lịch sử.
       WorkPositionId: Chức vụ trên hồ sơ hiện tại.
     caveats:
-      - text: JOIN hồ sơ có thể làm nhân số cán bộ; đếm nhân viên theo Id hoặc tổng hợp trước khi ghép. Không tự giả định quan hệ một-một.
+      - text: Dùng LEFT JOIN từ nhân viên đến hồ sơ hiện hành theo EmployeeId khi cần thống kê cán bộ, để giữ nhân viên chưa có hồ sơ. Mỗi nhân viên có tối đa một hồ sơ chưa xóa trong tenant; không cần ROW_NUMBER hoặc chọn MAX(Id).
         requires: [public.Hrm_EmployeeProfile.EmployeeId, public.Dms_Employee.Id]
+      - text: Phòng ban, chức vụ và trạng thái là dữ liệu hiện tại; không trình bày thành cơ cấu của một tháng lịch sử khi thiếu nguồn lịch sử.
+        requires: [public.Hrm_EmployeeProfile.Id]
   public.Hrm_EmployeeStatus:
     meaning: Danh mục trạng thái nhân sự. Dùng Code/Name thực tế, không tự gán ý nghĩa cho Id số.
     columns:

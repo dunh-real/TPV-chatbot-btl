@@ -274,11 +274,11 @@ class Settings(BaseSettings):
     erp_text2sql_api_key: str = "EMPTY"
     erp_text2sql_model: str = "Qwen/Qwen3.6-35B-A3B-FP8"
     erp_text2sql_timeout: float = Field(default=180.0, gt=0, le=600)
-    erp_text2sql_query_timeout: float = Field(default=30.0, gt=0, le=120)
+    erp_text2sql_query_timeout: float = Field(default=15.0, gt=0, le=120)
     erp_text2sql_max_tokens: int = Field(default=8192, ge=256, le=32768)
     erp_text2sql_max_repairs: int = Field(default=2, ge=0, le=3)
     erp_text2sql_max_tool_calls: int = Field(default=12, ge=0, le=24)
-    erp_text2sql_max_rows: int = Field(default=5000, ge=1, le=20000)
+    erp_text2sql_max_rows: int = Field(default=1000, ge=1, le=20000)
     # ERP dựng trên ABP, dữ liệu chia theo tenant. Bỏ qua giá trị này thì báo cáo
     # sẽ cộng gộp số liệu của mọi đơn vị thuê bao trên cùng một máy chủ.
     #

@@ -37,15 +37,25 @@ def find_access(user, tenant):
         if row is None:
             return None
         roles = conn.execute(text('SELECT r."Id",r."Name",r."DisplayName",r."IsStatic" FROM "AbpRoles" r '
-            'JOIN "AbpUserRoles" ur ON ur."RoleId"=r."Id" '
-            'WHERE ur."UserId"=:uid AND ur."TenantId"=:tid AND r."TenantId"=:tid AND NOT r."IsDeleted"'),
-            {'uid':int(user),'tid':tenant}).mappings().all()
-        perms = conn.execute(text('SELECT p."Name",p."IsGranted",p."RoleId",p."UserId" FROM "AbpPermissions" p '
-            'WHERE p."TenantId"=:tid AND ((p."UserId"=:uid AND p."RoleId" IS NULL) OR '
-            '(p."UserId" IS NULL AND p."RoleId" IN '
-            '(SELECT ur."RoleId" FROM "AbpUserRoles" ur WHERE ur."TenantId"=:tid AND ur."UserId"=:uid)))'),
+            'WHERE r."TenantId"=:tid AND NOT r."IsDeleted" AND ('
+            'EXISTS (SELECT 1 FROM "AbpUserRoles" ur WHERE ur."RoleId"=r."Id" '
+            'AND ur."UserId"=:uid AND ur."TenantId"=:tid) OR '
+            'EXISTS (SELECT 1 FROM "AbpUserOrganizationUnits" uo '
+            'JOIN "AbpOrganizationUnitRoles" orgrole ON orgrole."OrganizationUnitId"=uo."OrganizationUnitId" '
+            'JOIN "AbpOrganizationUnits" org ON org."Id"=uo."OrganizationUnitId" '
+            'WHERE uo."UserId"=:uid AND uo."TenantId"=:tid AND NOT uo."IsDeleted" '
+            'AND orgrole."RoleId"=r."Id" AND orgrole."TenantId"=:tid AND NOT orgrole."IsDeleted" '
+            'AND org."TenantId"=:tid AND NOT org."IsDeleted")) ORDER BY r."Id"'),
             {'uid':int(user),'tid':tenant}).mappings().all()
         role_ids = {r['Id'] for r in roles}
+        params={'uid':int(user),'tid':tenant}
+        for index,role in enumerate(sorted(role_ids)):
+            params[f'role_{index}']=role
+        role_condition=('p."UserId" IS NULL AND p."RoleId" IN ('+
+            ','.join(f':role_{index}' for index in range(len(role_ids)))+')') if role_ids else 'false'
+        perms = conn.execute(text('SELECT p."Name",p."IsGranted",p."RoleId",p."UserId" FROM "AbpPermissions" p '
+            'WHERE p."TenantId"=:tid AND ((p."UserId"=:uid AND p."RoleId" IS NULL) OR '
+            '('+role_condition+'))'),params).mappings().all()
         allowed = set()
         direct_granted,direct_denied = set(),set()
         for p in perms:
