@@ -7,9 +7,19 @@ from urllib.parse import urlsplit
 import anyio
 
 from app.core.config import get_settings
-from app.db.ai_session import repository
 from app.db.business_types import TemplateInfo
 from app.services.object_storage import ObjectStorage, parse_reference
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def repository():
+    if get_settings().knowledge_sync_enabled:
+        from app.services.be_template_repository import repository as factory
+    else:
+        from app.db.ai_session import repository as factory
+    async with factory() as repo:
+        yield repo
 
 
 def template_fields(fields_json, structure_json):

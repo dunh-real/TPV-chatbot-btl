@@ -66,7 +66,7 @@ class TaiNguyenDonVi:
 
 
 class TemplateRepository:
-    """Mẫu nghiệp vụ luôn đọc từ MSSQL, không dùng session pháp lý."""
+    """Mẫu công bố theo chế độ BE chỉ đọc hoặc kết nối legacy."""
 
     async def list_all(self, loai_bao_cao=None):
         from app.services.ai_templates import list_templates
@@ -86,9 +86,14 @@ class TemplateRepository:
 
 
 class DocumentRepository:
-    """Tra tài liệu nguồn trong MSSQL; báo cáo đầu ra có bảng sản phẩm riêng."""
+    """Tra nguồn trong phạm vi quyền hiện tại; không đọc sản phẩm thay tài liệu."""
 
     async def get(self, key):
+        from app.core.config import get_settings
+        if get_settings().knowledge_sync_enabled:
+            import anyio
+            from app.services.be_documents import find_document
+            return await anyio.to_thread.run_sync(lambda: find_document(key))
         from sqlalchemy import or_
         from app.db.ai_session import repository
         async with repository() as repo:

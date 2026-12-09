@@ -72,13 +72,17 @@ async def get_reporting_status(
     units = await _resolve_units(session, ma_don_vi)
     names = await _valid_units(session)
 
-    from app.db.ai_session import repository
     import json
-
-    async with repository() as repo:
-        table = repo.table("Tasks")
-        rows = await repo.rows("Tasks", table.c.RelatedEntityType == "AI_DocumentDrafts",
-                               table.c.Status == "Completed", owned=True)
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        from app.services.be_report_register import completed_drafts
+        rows = await completed_drafts()
+    else:
+        from app.db.ai_session import repository
+        async with repository() as repo:
+            table = repo.table("Tasks")
+            rows = await repo.rows("Tasks", table.c.RelatedEntityType == "AI_DocumentDrafts",
+                                   table.c.Status == "Completed", owned=True)
     submitted = {}
     for row in sorted(rows, key=lambda row: row["Id"]):
         result = json.loads(row["ResultJson"] or "{}")

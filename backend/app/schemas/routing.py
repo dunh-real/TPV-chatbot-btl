@@ -30,6 +30,7 @@ class RoutingRequest(BaseModel):
     file_url: str = Field(default="", alias="FileUrl")
     extracted_text: str = Field(default="", alias="ExtractedText", max_length=60000)
     document_id: str = Field(default="", alias="document_id", max_length=100)
+    doc_ids: list[str] = Field(default_factory=list, description="ID tài liệu BE đã kiểm quyền đọc")
     departments: list[RoutingDepartment] = Field(default_factory=list, alias="Departments")
     categories: list[RoutingCategory] = Field(default_factory=list, alias="Categories")
     urgency_levels: list[str] = Field(

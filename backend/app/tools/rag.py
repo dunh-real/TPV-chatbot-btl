@@ -95,8 +95,6 @@ async def get_document(document_id: str, max_chars: int | None = None) -> dict[s
     # Sổ văn bản biết số ký hiệu, ngày tháng, file gốc; kho vector biết nội dung.
     record = None
     try:
-        if cfg.knowledge_sync_enabled:
-            raise LookupError("Kho BE không dùng sổ văn bản di sản")
         repo = DocumentRepository()
         record = await repo.get(document_id) or await repo.get_by_doc_id(document_id)
     except LookupError:

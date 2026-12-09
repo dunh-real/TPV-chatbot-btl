@@ -32,6 +32,21 @@ async def read_file(path):
 
 async def source(request, task_id):
     """Không đọc đường dẫn/URL tùy ý; MinIO phải khớp tài liệu/tác vụ được phép."""
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        if request.file_url:
+            raise HTTPException(422, "Dùng document_id + doc_ids hoặc ExtractedText; không nhận FileUrl tùy ý")
+        if request.document_id:
+            from app.services.knowledge_db import summary_source
+            from app.services.chat_summary import download_source
+            meta = await anyio.to_thread.run_sync(lambda: summary_source(request.document_id))
+            if not meta:
+                raise HTTPException(403, "Tài liệu ngoài phạm vi BE cấp quyền")
+            ref = await anyio.to_thread.run_sync(lambda: download_source(meta))
+            return await read_file(ref.path), ""
+        if request.extracted_text.strip():
+            return request.extracted_text.strip(), ""
+        raise HTTPException(422, "Cần document_id hoặc ExtractedText")
     async with repository() as repo:
         task = await db.erp_task(repo, task_id) if task_id else None
         doc = await repo.document(request.document_id, include_unready=True) if request.document_id else None
@@ -82,6 +97,10 @@ async def run(request, text, source_url, task_id, source_name=""):
     mapped = await service.suggest(text, departments, categories)
     result = service.response(mapped, document_id=request.document_id, task_id=task_id,
                               departments=departments, categories=categories)
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        result.update(RoutingId="", ai_task_id=task_id)
+        return result
     async with repository() as repo:
         if task_id:
             await db.erp_task(repo, task_id)
@@ -114,7 +133,8 @@ async def suggest(request: RoutingRequest, task_id: int | None = Header(None, al
 @router.post("/suggest-file", response_model=RoutingResponse, summary="Đính kèm file để gợi ý, không nạp kho tri thức")
 async def suggest_file(file: UploadFile = File(...),
                        task_id: int | None = Header(None, alias="X-Erp-Task-Id", gt=0)):
-    if task_id:
+    from app.core.config import get_settings
+    if task_id and not get_settings().knowledge_sync_enabled:
         async with repository() as repo:
             await db.erp_task(repo, task_id)
     try:
@@ -129,6 +149,8 @@ async def suggest_file(file: UploadFile = File(...),
                         raise HTTPException(413, "File vượt 20 MB")
                     output.write(chunk)
             text = await read_file(path)
+            if get_settings().knowledge_sync_enabled:
+                return await run(RoutingRequest(), text, "", task_id, name)
             meta = await anyio.to_thread.run_sync(lambda: ObjectStorage().upload(path, name))
             url = f"minio://{meta['storage_bucket']}/{meta['storage_object_key']}"
             return await run(RoutingRequest(), text, url, task_id, name)
@@ -138,12 +160,18 @@ async def suggest_file(file: UploadFile = File(...),
 
 @router.get("/{routing_id}", response_model=RoutingResponse)
 async def detail(routing_id: int):
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        raise HTTPException(409, "BE lưu kết quả; chạy lại bằng API suggest hoặc suggest-file")
     async with repository() as repo:
         return await db.load(repo, routing_id)
 
 
 @router.post("/{routing_id}/rerun", response_model=RoutingResponse)
 async def rerun(routing_id: int):
+    from app.core.config import get_settings
+    if get_settings().knowledge_sync_enabled:
+        raise HTTPException(409, "BE lưu kết quả; chạy lại bằng API suggest hoặc suggest-file")
     async with repository() as repo:
         result = await db.load(repo, routing_id)
         task = await db.erp_task(repo, result["ai_task_id"])
