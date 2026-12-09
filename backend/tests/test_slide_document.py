@@ -391,3 +391,21 @@ async def test_outline_timeout_is_explicit(monkeypatch):
     with pytest.raises(IntegrationError) as exc:
         await doc.prepare('upload:test','Tạo slide')
     assert exc.value.status == 504 and exc.value.code == 'TIMEOUT'
+
+
+@pytest.mark.parametrize('size',[501,1800,4000])
+async def test_long_audit_reason_does_not_discard_issue(monkeypatch,size):
+    class LLM:
+        async def chat_json(self,*args,**kwargs):
+            return {'issues':[dict(slide_number=2,field='title',reason='x'*size)]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(doc.SourceMismatch) as exc:
+        await doc.audit_outline(doc.Outline.model_validate(OUTLINE),BLOCKS)
+    assert exc.value.issue['type']=='unsupported_claim'
+    assert len(exc.value.issue['reason'])==min(size,2000)
+
+
+@pytest.mark.parametrize('reason',['', '   ', [], None])
+def test_invalid_audit_reason_still_rejected(reason):
+    with pytest.raises(ValidationError):
+        doc.AuditIssue(slide_number=2,field='title',reason=reason)

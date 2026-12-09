@@ -354,3 +354,25 @@ async def test_dependency_errors_survive_delivery(env,code,status):
     with DeliveryState().connect() as db:
         row=dict(db.execute('SELECT * FROM jobs ORDER BY id DESC LIMIT 1').fetchone())
     assert row['status']=='Failed' and row['error_code']==code
+
+
+async def test_missing_draft_reason_persisted_and_polled(env,monkeypatch):
+    cfg,context,who,client=env
+    who=replace(who,permissions=who.permissions|{'Ai.ReportDrafting'})
+    monkeypatch.setattr('app.services.knowledge_db.find_access',lambda *a:who)
+    @ai_outputs.tracked_workflow('Draft')
+    async def generate(request):
+        return {'request':request,'missing_input':['Mẫu SQL và phiên bản đang công bố'],'error':''}
+    with use_principal(Principal(2,'11','be',who)):
+        result=await generate('Báo cáo')
+        assert result['incomplete'] and result['reason_code']=='MISSING_INPUT'
+        row=DeliveryState().owned(result['ai_task_id'],2,11)
+        stored=json.loads(row['result'])
+        assert stored['reason']==result['reason']
+        detail=(await client.get('/api/tasks/'+str(row['id']))).json()
+        assert detail['result']['reason']==result['reason']
+        # Old jobs are enriched on read without rewriting their stored payload.
+        with DeliveryState().connect() as db:
+            db.execute('UPDATE jobs SET result=? WHERE id=?',(json.dumps({'missing_input':['mẫu']}),row['id']))
+        old=delivery.public(DeliveryState().owned(row['id'],2,11),True)
+        assert old['result']['reason_code']=='MISSING_INPUT'

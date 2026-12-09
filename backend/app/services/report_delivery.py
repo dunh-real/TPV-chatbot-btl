@@ -138,6 +138,9 @@ def public(row,detail=False):
                             (row['id'],time.time())).fetchone()
     result=json.loads(row['result']) if detail and row['result'] else None
     if row['status']=='Completed' and row['kind'] in {'Aggregate','Draft','Slide','File'} and not artifact:result=None
+    if result is not None and row['kind']=='Draft' and row['status'] in {'Completed','Cancelled'}:
+        from app.services.draft_status import describe_result
+        result=describe_result(result)
     if result is not None and not artifact:
         result={**result,'download_url':'','output_file_url':'','artifact':None}
     value=dict(id=row['id'],task_id=row['id'],erp_task_id=row['external'],kind=row['kind'],status=row['status'],
@@ -245,6 +248,9 @@ async def perform(row,function,args,kwargs):
             with collecting(progress):
                 result=await asyncio.wait_for(function(*args,**kwargs),get_settings().task_execution_timeout_seconds)
             if not isinstance(result,dict):raise ValueError('Workflow must return an object')
+            if row['kind']=='Draft':
+                from app.services.draft_status import describe_result
+                result=describe_result(result)
             if result.get('missing_input'):
                 await recheck_access(row,context,params)
                 output=clean(result)

@@ -7,7 +7,7 @@ import re
 from zipfile import ZipFile
 
 import anyio
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.config import get_settings
 from app.documents.parser import parse_document
@@ -47,7 +47,16 @@ class SourceMismatch(ValueError):
 class AuditIssue(BaseModel):
     slide_number: int = Field(ge=1)
     field: str = Field(max_length=100)
-    reason: str = Field(max_length=500)
+    reason: str = Field(min_length=1, max_length=2000)
+
+    @field_validator('reason', mode='before')
+    @classmethod
+    def bound_explanation(cls, value):
+        # Diagnostic prose is not a slide claim. Bound it without discarding the issue.
+        if isinstance(value, str):
+            value = value.strip()
+            return value if len(value) <= 2000 else value[:1999] + '…'
+        return value
 
 
 class AuditResult(BaseModel):
@@ -71,10 +80,10 @@ async def audit_outline(outline, blocks):
          "field phải là title, source_ids, items[N].text, items[N].source_ids, columns hoặc rows; N bắt đầu từ 0. "
          "Với bìa chỉ dùng field=title. Liệt kê mọi lỗi, không dừng ở lỗi đầu tiên. "
          "Trả JSON {issues:[{slide_number,field,reason}]}; issues=[] khi có căn cứ. "
-         "Bìa là slide 1, phần tử đầu trong slides là slide 2. reason ghi rõ thiếu căn cứ nào."},
+         "Bìa là slide 1, phần tử đầu trong slides là slide 2. reason ghi rõ thiếu căn cứ nào, nên dưới 300 ký tự; không chép lại cả slide."},
         {"role": "user", "content": json.dumps(
             {"outline": outline.model_dump(), "sources": blocks}, ensure_ascii=False)},
-    ], temperature=0, max_tokens=2000, thinking=False)
+    ], temperature=0, max_tokens=4000, thinking=False)
     audit = AuditResult.model_validate(raw)
     if audit.issues:
         issues = []

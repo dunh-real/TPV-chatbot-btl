@@ -90,6 +90,16 @@ class RegulationRef(BaseModel):
 
 
 class DraftResponse(DeliveryMetadata):
+    incomplete: bool = False
+    reason: str = ""
+    reason_code: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def describe_incomplete(cls, value):
+        from app.services.draft_status import describe_result
+        return describe_result(value) if isinstance(value, dict) else value
+
     period: str = ""
     template_id: int | None = None
     template_version: int | None = None
