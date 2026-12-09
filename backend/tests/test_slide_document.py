@@ -113,10 +113,12 @@ async def test_prepare_repairs_invalid_sources(environment, monkeypatch):
             if "Kiểm chứng dàn ý" in messages[0]["content"]:
                 return {"issues": []}
             calls.append(len(messages))
+            if "Sửa cục bộ" in messages[0]["content"]:
+                return {'changes':[{'slide_number':2,'field':'items[0].source_ids',
+                    'value':[doc.read_source('upload:source.docx')[0]['id']]}]}
             data = json.loads(json.dumps(OUTLINE))
             data['slides'][0]['source_ids'] = [doc.read_source('upload:source.docx')[0]['id']]
-            # Parser đặt ID theo tài liệu thật.
-            data['slides'][0]['items'][0]['source_ids'] = ['unknown' if len(calls)==1 else doc.read_source('upload:source.docx')[0]['id']]
+            data['slides'][0]['items'][0]['source_ids'] = ['unknown']
             return data
     monkeypatch.setattr(doc, 'get_llm', LLM)
     outline, blocks = await doc.prepare('upload:source.docx', 'Tóm lược')
@@ -223,7 +225,7 @@ def test_title_cannot_borrow_number_from_item_sources():
 async def test_semantic_audit_rejects_wrong_metric_even_when_number_exists(monkeypatch):
     class LLM:
         async def chat_json(self,*args,**kwargs):
-            return {'issues':[{'slide_number':2,'field':'ý 1',
+            return {'issues':[{'slide_number':2,'field':'items[0].text',
                 'reason':'Nguồn ghi số tiếp nhận, ý trên slide ghi số hoàn thành.'}]}
     monkeypatch.setattr(doc,'get_llm',LLM)
     with pytest.raises(doc.SourceMismatch) as exc:
@@ -239,6 +241,8 @@ async def test_exhausted_outline_repair_returns_structured_validation_error(envi
     class LLM:
         async def chat_json(self,messages,**kwargs):
             calls.append(messages)
+            if 'Sửa cục bộ' in messages[0]['content']:
+                return {'changes':[{'slide_number':2,'field':'title','value':'Quy trình 73 bước'}]}
             value=json.loads(json.dumps(OUTLINE))
             value['slides'][0]['title']='Quy trình 73 bước'
             value['slides'][0]['source_ids']=[blocks[0]['id']]
@@ -254,7 +258,7 @@ async def test_exhausted_outline_repair_returns_structured_validation_error(envi
     assert data['details']['issues'][0]['numbers']==['73']
     assert 'tiêu đề' in data['details']['issues'][0]['location']
     assert str(Path(get_settings().upload_dir)) not in json.dumps(data)
-    assert 'không liên quan' in calls[1][-1]['content']
+    assert 'không liên quan' in calls[1][0]['content']
 
 
 async def test_semantic_audit_requires_explicit_result(monkeypatch):
@@ -280,3 +284,110 @@ def test_grouped_source_annotation_checks_every_id():
     outline.slides[0].items[0].text='Hoàn thành nhiệm vụ [P01, P999]'
     with pytest.raises(ValueError,match='999'):
         doc.validate_outline(outline,BLOCKS+[dict(id='P02',text='Hoàn thành nhiệm vụ')])
+
+
+def test_numeric_validation_collects_all_issues():
+    outline = doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].title = 'Quy trình 731 bước'
+    outline.slides[0].items[0].text = 'Hoàn thành 932 nhiệm vụ'
+    with pytest.raises(doc.SourceMismatch) as exc:
+        doc.validate_outline(outline, BLOCKS)
+    assert {i['field'] for i in exc.value.issues} == {'title', 'items[0].text'}
+
+
+async def test_semantic_audit_keeps_all_issues(monkeypatch):
+    issues = [dict(slide_number=2,field=f,reason='Không có căn cứ')
+              for f in ['title','items[0].text']]
+    class LLM:
+        async def chat_json(self,*args,**kwargs):return {'issues':issues}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(doc.SourceMismatch) as exc:
+        await doc.audit_outline(doc.Outline.model_validate(OUTLINE),BLOCKS)
+    assert len(exc.value.issues) == 2
+
+
+async def test_local_patch_preserves_good_fields(monkeypatch):
+    original = json.loads(json.dumps(OUTLINE))
+    class LLM:
+        async def chat_json(self,*args,**kwargs):
+            return {'changes':[dict(slide_number=2,field='title',value='Các hoạt động đã thực hiện')]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    result = await doc.repair_outline(original,BLOCKS,[dict(slide_number=2,field='title',reason='rộng hơn nguồn')])
+    assert original == OUTLINE
+    assert result['slides'][0]['items'] == original['slides'][0]['items']
+    assert result['slides'][0]['title'] == 'Các hoạt động đã thực hiện'
+
+
+@pytest.mark.parametrize('changes', [
+    [dict(slide_number=1,field='title',value='Sửa cả bìa')],
+    [dict(slide_number=2,field='items[0].text',value='Sửa ý đã đúng')],
+    [dict(slide_number=2,field='title',value='A'),dict(slide_number=2,field='title',value='B')],
+    [],
+])
+async def test_local_patch_rejects_outside_scope(monkeypatch,changes):
+    class LLM:
+        async def chat_json(self,*args,**kwargs):return {'changes':changes}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(ValueError):
+        await doc.repair_outline(OUTLINE,BLOCKS,[dict(slide_number=2,field='title',reason='sai')])
+
+
+async def test_invalid_auditor_path_is_not_a_document_claim(monkeypatch):
+    class LLM:
+        async def chat_json(self,*args,**kwargs):
+            return {'issues':[dict(slide_number=2,field='items[999].text',reason='sai')]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(ValueError):
+        await doc.audit_outline(doc.Outline.model_validate(OUTLINE),BLOCKS)
+
+
+async def test_prepare_repairs_new_issue_in_second_round(environment,monkeypatch):
+    source_file()
+    blocks = doc.read_source('upload:source.docx')
+    initial = json.loads(json.dumps(OUTLINE))
+    initial['slides'][0]['source_ids'] = [blocks[0]['id']]
+    initial['slides'][0]['items'][0]['source_ids'] = [blocks[0]['id']]
+    repairs = []
+    audits = []
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            system = messages[0]['content']
+            if 'Kiểm chứng dàn ý' in system:
+                audits.append(1)
+                if len(audits) < 3:
+                    return {'issues':[dict(slide_number=2,field='title',reason='Tiêu đề cần trung tính')]}
+                return {'issues':[]}
+            if 'Sửa cục bộ' in system:
+                repairs.append(1)
+                return {'changes':[dict(slide_number=2,field='title',value='Hoạt động' if len(repairs)==1 else 'Kết quả công tác')]}
+            return initial
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    result,_ = await doc.prepare('upload:source.docx','Tạo slide')
+    assert len(repairs) == 2 and len(audits) == 3
+    assert result['slides'][0]['items'] == initial['slides'][0]['items']
+
+
+async def test_bad_auditor_response_is_dependency_error(environment,monkeypatch):
+    from app.services.integration_errors import IntegrationError
+    source_file()
+    blocks = doc.read_source('upload:source.docx')
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            if 'Kiểm chứng dàn ý' in messages[0]['content']:return {'unexpected':'value'}
+            value = json.loads(json.dumps(OUTLINE))
+            value['slides'][0]['source_ids'] = [blocks[0]['id']]
+            value['slides'][0]['items'][0]['source_ids'] = [blocks[0]['id']]
+            return value
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(IntegrationError) as exc:
+        await doc.prepare('upload:source.docx','Tạo slide')
+    assert exc.value.status == 502
+
+
+async def test_outline_timeout_is_explicit(monkeypatch):
+    from app.services.integration_errors import IntegrationError
+    async def expired(*args):raise TimeoutError()
+    monkeypatch.setattr(doc,'_prepare',expired)
+    with pytest.raises(IntegrationError) as exc:
+        await doc.prepare('upload:test','Tạo slide')
+    assert exc.value.status == 504 and exc.value.code == 'TIMEOUT'

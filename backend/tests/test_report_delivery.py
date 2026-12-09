@@ -340,3 +340,17 @@ async def test_validation_failure_keeps_details_and_422_through_delivery(env):
     assert row['status']=='Failed' and row['error_code']=='VALIDATION_FAILED'
     detail=(await client.get('/api/tasks/'+str(row['id']))).json()
     assert detail['result']['validation']==issue
+
+
+@pytest.mark.parametrize('code,status', [('MODEL_ERROR',502),('TIMEOUT',504)])
+async def test_dependency_errors_survive_delivery(env,code,status):
+    from app.services.integration_errors import IntegrationError
+    @ai_outputs.tracked_workflow('Aggregate')
+    async def generate(request):
+        raise IntegrationError(code,'Lỗi phụ thuộc khi kiểm chứng',status)
+    with pytest.raises(IntegrationError) as exc:
+        await generate('test')
+    assert exc.value.status == status
+    with DeliveryState().connect() as db:
+        row=dict(db.execute('SELECT * FROM jobs ORDER BY id DESC LIMIT 1').fetchone())
+    assert row['status']=='Failed' and row['error_code']==code

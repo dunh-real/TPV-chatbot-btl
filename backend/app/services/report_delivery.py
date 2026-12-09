@@ -275,8 +275,8 @@ async def perform(row,function,args,kwargs):
             return output
     except BaseException as exc:
         from app.services.integration_errors import IntegrationError
-        if isinstance(exc, IntegrationError) and exc.code == 'VALIDATION_FAILED':
-            state.fail(row, exc.code, validation=exc.details)
+        if isinstance(exc, IntegrationError):
+            state.fail(row, exc.code, validation=exc.details if exc.code == 'VALIDATION_FAILED' else None)
             raise
         if not isinstance(exc,LeaseLost):state.fail(row,'INTERRUPTED' if isinstance(exc,asyncio.CancelledError) else 'EXECUTION_FAILED')
         if isinstance(exc,(asyncio.CancelledError,LeaseLost)):raise
