@@ -409,3 +409,52 @@ async def test_long_audit_reason_does_not_discard_issue(monkeypatch,size):
 def test_invalid_audit_reason_still_rejected(reason):
     with pytest.raises(ValidationError):
         doc.AuditIssue(slide_number=2,field='title',reason=reason)
+
+
+def test_title_inherits_item_sources_but_explicit_sources_are_not_overwritten():
+    outline=doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].source_ids=[]
+    doc.inherit_title_sources(outline)
+    assert outline.slides[0].source_ids==['P01']
+    doc.validate_outline(outline,BLOCKS)
+    outline.slides[0].source_ids=['missing']
+    doc.inherit_title_sources(outline)
+    with pytest.raises(doc.SourceMismatch):doc.validate_outline(outline,BLOCKS)
+
+
+def test_inherited_title_still_checks_period_and_numbers():
+    outline=doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].title='Kết quả tháng 11/2026'
+    outline.slides[0].source_ids=[]
+    doc.inherit_title_sources(outline)
+    with pytest.raises(doc.SourceMismatch) as exc:doc.validate_outline(outline,BLOCKS)
+    assert exc.value.issue['type']=='number_source_mismatch'
+
+
+async def test_audit_receives_flat_claims_with_title_evidence_and_scope(monkeypatch):
+    outline=doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].source_ids=[]
+    doc.inherit_title_sources(outline)
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            payload=json.loads(messages[1]['content'])
+            assert 'outline' not in payload
+            title=next(c for c in payload['claims'] if c['slide_number']==2 and c['field']=='title')
+            assert title['source_ids']==['P01']
+            assert payload['evidence']['P01']==BLOCKS[0]['text']
+            assert title['slide_scope']['items']==[i.text for i in outline.slides[0].items]
+            return {'issues':[]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    await doc.audit_outline(outline,BLOCKS)
+
+
+async def test_inherited_evidence_does_not_bypass_semantic_title_check(monkeypatch):
+    outline=doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].title='Hoàn thành vượt kế hoạch'
+    outline.slides[0].source_ids=[]
+    doc.inherit_title_sources(outline)
+    class LLM:
+        async def chat_json(self,*a,**kw):return {'issues':[
+            dict(slide_number=2,field='title',reason='Nguồn không khẳng định vượt kế hoạch')]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(doc.SourceMismatch):await doc.audit_outline(outline,BLOCKS)

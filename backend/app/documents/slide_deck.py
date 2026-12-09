@@ -1275,7 +1275,7 @@ def _can_giua_hang(elems: list[dict[str, Any]]) -> None:
 
 
 def build_slide(p: SlidePlan, index: int, presentation_id: str, template: dict[str, Any],
-                chart_images: dict[str, str] | None = None) -> tuple[dict[str, Any], FillReport]:
+                chart_images: dict[str, str] | None = None, *, theme: str | None = None) -> tuple[dict[str, Any], FillReport]:
     """`chart_images`: khoá bộ dữ liệu -> đường dẫn ảnh biểu đồ đã tải lên Presenton."""
     layouts = template["layouts"]
     if p.layout not in layouts:
@@ -1303,6 +1303,9 @@ def build_slide(p: SlidePlan, index: int, presentation_id: str, template: dict[s
         rep.chart_image = url
     if p.table is not None:
         rep.written += [*p.table[0], *(v for row in p.table[1] for v in row)]
+    if theme in THEME_PRESETS:
+        from app.documents.slide_theme import apply_ui_theme
+        apply_ui_theme(ui,THEME_PRESETS[theme]['colors'])
     content: dict[str, Any] = {}
     for c in ui["components"]:
         _content(c["elements"], content.setdefault(c["id"], {}))
@@ -1660,7 +1663,7 @@ def theme_cho(template: str, theme: dict[str, Any], preset: str | None = None) -
     colors = out.setdefault("colors", {})
     if preset and preset in THEME_PRESETS:
         p_colors = THEME_PRESETS[preset]["colors"]
-        for key in ("primary", "background", "card", "stroke", "background_text", "primary_text"):
+        for key in ("primary", "accent", "muted", "background", "card", "stroke", "background_text", "primary_text"):
             if key in p_colors:
                 colors[key] = p_colors[key]
     for i, color in enumerate(PALETTE):

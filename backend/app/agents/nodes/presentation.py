@@ -742,7 +742,7 @@ async def _render_plan(state, output_path, plan, title, ten_template, unit, repo
         for attempt in range(1, MAX_DECK_ATTEMPTS + 1):
             t0 = time.monotonic()
             pid = await presenton.create_blank()
-            built = [sd.build_slide(p, i, pid, template, chart_images) for i, p in enumerate(plan)]
+            built = [sd.build_slide(p, i, pid, template, chart_images, theme=theme_name) for i, p in enumerate(plan)]
             try:
                 await presenton.update_deck(pid, title,
                                             sd.theme_cho(ten_template, template["theme"], theme_name),
@@ -763,6 +763,10 @@ async def _render_plan(state, output_path, plan, title, ten_template, unit, repo
         t0 = time.monotonic()
         try:
             content = await presenton.export_deck(pid, "pptx", font=state.get("font"))
+            if theme_name in sd.THEME_PRESETS:
+                from app.documents.slide_theme import apply_pptx_theme
+                content = await anyio.to_thread.run_sync(
+                    lambda: apply_pptx_theme(content,sd.THEME_PRESETS[theme_name]['colors']))
         except PresentonError:
             await presenton.delete_deck(pid)  # không để lại deck mồ côi trên Presenton
             raise
