@@ -6,7 +6,8 @@
 #
 # Mọi thứ cần apt (driver ODBC cho SQL Server) cài TRONG image, máy chủ chỉ cần Docker.
 
-FROM python:3.12-slim-bookworm
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm
+FROM ${PYTHON_IMAGE}
 
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:latest
 # 0 = bỏ driver SQL Server (image nhẹ hơn ~20 MB, nhưng ERP_DATABASE_URL kiểu mssql sẽ không chạy)

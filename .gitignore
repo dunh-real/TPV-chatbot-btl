@@ -12,3 +12,6 @@ backend/tests/layout_experiment/
 backend/tests/fixtures/layout_pdf/
 .playwright-mcp/
 /artifacts/
+
+# Tài liệu làm việc giữ trên máy, không đưa vào các commit tiếp theo.
+/docs/

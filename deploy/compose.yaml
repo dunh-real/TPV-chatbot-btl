@@ -1,0 +1,80 @@
+name: ${COMPOSE_PROJECT_NAME:-tpv-release}
+
+x-backend: &backend
+  image: ${BACKEND_IMAGE:?Set immutable BACKEND_IMAGE release tag or digest}
+  restart: unless-stopped
+  env_file: ["${TPV_ROOT:?Set TPV_ROOT}/config/backend.env"]
+  environment: &backend-env
+    QDRANT_URL: http://qdrant:6333
+    REDIS_URL: redis://redis:6379/0
+    KNOWLEDGE_SYNC_ENABLED: "true"
+    AI_DATABASE_URL: ""
+    UPLOAD_DIR: /srv/backend/data/uploads
+    OUTPUT_DIR: /srv/backend/data/output
+    BE_TASK_STATE_PATH: /srv/backend/data/be_tasks.sqlite3
+    BE_TASK_ARTIFACT_DIR: /srv/backend/data/be_artifacts
+    KNOWLEDGE_STATE_PATH: /srv/backend/data/knowledge_sync.sqlite3
+    AGENT_CONFIG_DIR: /srv/backend/data/agent_configs
+    ERP_SCHEMA_FILE: /srv/backend/data/erp_schema.json
+    ERP_SQL_LOG_DIR: /srv/backend/data/sql_logs
+    DATABASE_URL: sqlite+aiosqlite:////srv/backend/data/legal/legal.db
+    MINDMAP_DIR: /srv/backend/data/mindmaps
+    HF_HOME: /home/app/.cache/huggingface
+    HF_HUB_OFFLINE: "true"
+    TRANSFORMERS_OFFLINE: "1"
+  ports: ["${BACKEND_BIND:-127.0.0.1}:${BACKEND_PORT:-8081}:8081"]
+  volumes:
+    - ${TPV_ROOT}/data:/srv/backend/data
+    - ${TPV_ROOT}/models/huggingface:/home/app/.cache/huggingface:ro
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  depends_on:
+    qdrant: {condition: service_started}
+    redis: {condition: service_started}
+
+services:
+  backend:
+    <<: *backend
+    profiles: [cpu]
+    environment:
+      <<: *backend-env
+      EMBEDDING_DEVICE: cpu
+      RERANKER_DEVICE: cpu
+      EMBEDDING_FP16: "false"
+  backend-gpu:
+    <<: *backend
+    profiles: [gpu]
+    gpus: all
+  qdrant:
+    image: ${QDRANT_IMAGE:?Set QDRANT_IMAGE tag matching source snapshot version}
+    restart: unless-stopped
+    env_file: ["${TPV_ROOT}/config/qdrant.env"]
+    ports: ["127.0.0.1:${QDRANT_PORT:-6333}:6333"]
+    volumes:
+      - ${TPV_ROOT}/qdrant/storage:/qdrant/storage
+      - ${TPV_ROOT}/qdrant/snapshots:/qdrant/snapshots
+  redis:
+    image: ${REDIS_IMAGE:?Set pinned REDIS_IMAGE}
+    restart: unless-stopped
+    command: [redis-server, --save, "", --appendonly, "no"]
+  vllm:
+    image: ${VLLM_IMAGE:?Set pinned VLLM_IMAGE even when external LLM is used}
+    profiles: [llm]
+    restart: unless-stopped
+    gpus: all
+    shm_size: 8gb
+    command:
+      - --model
+      - /models/llm
+      - --served-model-name
+      - ${LLM_SERVED_NAME:?Set LLM_SERVED_NAME matching backend model}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --gpu-memory-utilization
+      - ${VLLM_GPU_UTIL:-0.75}
+      - --max-model-len
+      - ${VLLM_MAX_LEN:-32768}
+    environment: {HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1"}
+    volumes: ["${TPV_ROOT}/models/llm:/models/llm:ro"]
+    ports: ["127.0.0.1:${VLLM_PORT:-15000}:8000"]

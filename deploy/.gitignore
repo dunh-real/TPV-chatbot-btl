@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+releases/
+backups/
+.env
+*.env
+*.snapshot
+*.tar
+*.tar.gz

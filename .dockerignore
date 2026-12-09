@@ -9,3 +9,15 @@ backend/.env
 backend/data
 backend/qdrant_storage
 backend/tests
+
+# Deployment secrets and mutable state must never enter a backend image.
+**/.env*
+**/deploy.env
+**/backend.env
+**/qdrant.env
+**/._*
+**/.DS_Store
+deploy/releases
+deploy/backups
+backend/legal_data
+backend/models
