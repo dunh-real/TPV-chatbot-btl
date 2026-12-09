@@ -17,7 +17,7 @@ from app.tools.base import ToolError
 POLICY=Path(__file__).parents[1]/'config/erp_sql_policy.postgres.json'
 
 
-def principal(tenant=2, admin=False, permissions=('Hrm.EmployeeProfile.View',)):
+def principal(tenant=2, admin=False, permissions=('Hrm.EmployeeProfile.View','Dms.WorkDepartment')):
     return Principal(tenant,'11',access=AccountAccess(11,tenant,'test','Test','',
         permissions=frozenset(permissions),is_static_admin=admin))
 
@@ -245,3 +245,32 @@ def test_postgres_production_path_closes_transaction_during_model_wait(pg, monke
         assert result.rows==[[2]] and engine.pool.checkedout()==0
     finally:
         engine.dispose();get_sql_engine.cache_clear()
+
+
+def test_be_permission_mapping_has_no_assets_or_viewmine():
+    document=json.loads(POLICY.read_text())
+    assert set(document['tables']) == {'public.'+n for n in [
+        'Dms_Employee','Dms_TenantInfo','Dms_WorkDepartment','Dms_WorkPosition',
+        'Hrm_EmployeeProfile','Hrm_EmployeeStatus']}
+    assert 'ViewMine' not in json.dumps(document)
+    assert 'Asm.' not in json.dumps(document)
+    assert all(not r['permissions_any'][0].startswith('AiData.') for r in document['tables'].values())
+
+
+@pytest.mark.parametrize('grants',[(),('AiData.Hrm.EmployeeProfile.View',),('Hrm.EmployeeProfile.ViewMine',),('Asm.Asset.View',)])
+def test_old_permissions_do_not_grant_postgres_data(grants):
+    from app.tools.base import NoAuthorizedData
+    with pytest.raises(NoAuthorizedData):SQLPolicy(snapshot(),POLICY,principal(permissions=grants))
+
+
+def test_department_permission_does_not_grant_personnel_profiles():
+    result=SQLPolicy(snapshot(),POLICY,principal(permissions=('Dms.WorkDepartment',)))
+    assert set(result.tables)=={'public.dms_workdepartment'}
+    assert result.rules['public.dms_workdepartment']['scope']=='tenant'
+    assert not result.rules['public.dms_workdepartment']['row_filters']
+
+
+def test_postgres_admin_still_needs_explicit_business_grants():
+    from app.tools.base import NoAuthorizedData
+    with pytest.raises(NoAuthorizedData):
+        SQLPolicy(snapshot(),POLICY,principal(admin=True,permissions=()))

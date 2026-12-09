@@ -46,14 +46,13 @@ def find_access(user, tenant):
             '(SELECT ur."RoleId" FROM "AbpUserRoles" ur WHERE ur."TenantId"=:tid AND ur."UserId"=:uid)))'),
             {'uid':int(user),'tid':tenant}).mappings().all()
         role_ids = {r['Id'] for r in roles}
-        grants,denials = {},{}
+        allowed = set()
         direct_granted,direct_denied = set(),set()
         for p in perms:
             if p['UserId'] is not None:
                 (direct_granted if p['IsGranted'] else direct_denied).add(p['Name'])
-            elif p['RoleId'] in role_ids:
-                (grants if p['IsGranted'] else denials).setdefault(p['RoleId'],set()).add(p['Name'])
-        allowed = set().union(*(v-denials.get(k,set()) for k,v in grants.items())) if grants else set()
+            elif p['RoleId'] in role_ids and p['IsGranted']:
+                allowed.add(p['Name'])
         denied = direct_denied-direct_granted
         return AccountAccess(row['Id'],row['TenantId'],row['UserName'],row['Name'] or row['UserName'],'',
             role_ids=tuple(role_ids), role_names=tuple(r['DisplayName'] or r['Name'] for r in roles),

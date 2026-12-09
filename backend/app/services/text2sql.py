@@ -10,6 +10,7 @@ Resolve source entities, time boundaries, grouping, aggregation units and join c
 COUNT rows differs from SUM quantities. Preserve real zero, NULL and unassigned groups.
 Aggregate one-to-many branches separately to avoid multiplying totals. Never invent identifiers.
 Return one complete read-only T-SQL SELECT, optionally WITH/CTEs, in one sql code block.
+If the authorized schema cannot answer the business question, return ONLY {"status":"no_data"}; never substitute unrelated data.
 """
 
 
@@ -30,11 +31,21 @@ def tool_schemas(catalog):
                            "additionalProperties": False}}} for name, description, properties, required in specs]
 
 
+class NoSuitableSchema(ValueError):
+    """Explicit model abstention: no matching authorized business source."""
+
+
 class SQLFormatError(ValueError):
     """Phản hồi cần được model gộp lại thành một khối SQL."""
 
 
 def extract_sql(content):
+    try:
+        value = json.loads((content or '').strip())
+    except (ValueError, TypeError):
+        value = None
+    if isinstance(value, dict) and value.get('status') == 'no_data':
+        raise NoSuitableSchema('Không có dữ liệu phù hợp')
     blocks = re.findall(r"```(?:sql|tsql)?\s*\n(.*?)```", content or "", re.I | re.S)
     if len(blocks) > 1:
         raise SQLFormatError("Model trả nhiều khối SQL")
@@ -127,7 +138,7 @@ class DiscoveryPipeline:
             error = ("Text-to-SQL hết thời gian xử lý" if isinstance(exc, TimeoutError) else
                      "Không hoàn tất được sinh SQL trong giới hạn xử lý") if getattr(self.catalog, "dialect", "tsql") == "postgres" else str(exc)[:500]
             result = {"ok": False, "error": error,
-                      "error_type": "timeout" if isinstance(exc, TimeoutError) else "generation_error"}
+                      "error_type": "no_data" if isinstance(exc, NoSuitableSchema) else "timeout" if isinstance(exc, TimeoutError) else "generation_error"}
         return {"exec_ok": result["ok"], "result": result, "error_type": result.get("error_type"),
                 "error": result.get("error"), "sql": sql, "llm_calls": self.calls,
                 "tool_calls": len(self.tool_log), "attempts": self.attempts}

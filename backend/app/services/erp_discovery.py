@@ -24,7 +24,7 @@ from app.db.erp_session import ErpNotConfigured, _reject_writes
 from app.schemas.erp import QueryColumn, QueryResult
 from app.services.erp_sql_catalog import AuthorizedCatalog, SchemaStore
 from app.services.erp_sql_policy import SQLPolicy
-from app.tools.base import ToolError
+from app.tools.base import ToolError, NoMatchingData, NoAuthorizedData
 from app.services.postgres_readonly import read_transaction
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,8 @@ Every physical source is automatically filtered by the account's tenant and row 
 These filters cannot be removed. Do not reinterpret TenantId or request another tenant.
 IsDeleted and historical/date/business filters are your responsibility: use the source-specific
 fields and the question's period. Do not assume current departments reflect historical ones.
+If the authorized schema has no business source matching the question, return ONLY {"status":"no_data"}.
+Do not substitute unrelated personnel or asset statistics for a missing business source.
 Use discovery tools for columns, declared relationships, catalog values and SQL validation.
 A declared FK does not by itself justify joining; avoid multiplying rows. Missing FK is not
 proof of a logical relation. If a required field or definition is unavailable, explain that
@@ -215,6 +217,8 @@ def _run_connected(question, *, principal, client, connection, store, prepared=N
     save_sql_log(cfg.erp_sql_log_dir, query_id, question, policy.tenant_id, principal.user_id, outcome)
     logger.info("ERP discovery query=%s tenant=%s ok=%s calls=%s tools=%s", query_id,
                 policy.tenant_id, outcome["exec_ok"], outcome["llm_calls"], outcome["tool_calls"])
+    if not outcome["exec_ok"] and outcome.get('error_type') == 'no_data':
+        raise NoMatchingData('Không có dữ liệu phù hợp')
     if not outcome["exec_ok"]:
         logger.warning("ERP discovery query=%s error_type=%s error=%s", query_id,
                        outcome.get("error_type"), outcome.get("error"))
@@ -245,7 +249,18 @@ async def query_erp(question: str) -> QueryResult:
     from app.agents.progress import emit
     emit("delivery_stage",stage="querying_database")
     principal = current_principal()
-    return await anyio.to_thread.run_sync(lambda: run_discovery(question.strip(), principal=principal))
+    from app.services.integration_errors import IntegrationError
+    try:
+        result = await anyio.to_thread.run_sync(lambda: run_discovery(question.strip(), principal=principal))
+        if result.row_count == 0:
+            raise NoMatchingData('Không có dữ liệu phù hợp')
+        return result
+    except NoAuthorizedData as exc:
+        raise IntegrationError('PARTITION_DENIED', str(exc), 403) from exc
+    except NoMatchingData as exc:
+        raise IntegrationError('NO_CONTEXT', 'Không có dữ liệu phù hợp', 422) from exc
+    except ToolError as exc:
+        raise IntegrationError('INVALID_REQUEST', str(exc), 422) from exc
 
 
 async def watch_schema():

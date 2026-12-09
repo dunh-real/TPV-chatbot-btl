@@ -15,7 +15,7 @@ from sqlglot.optimizer.scope import traverse_scope
 
 from app.core.context import current_principal
 from app.services.erp_sql_catalog import fingerprint
-from app.tools.base import ToolError
+from app.tools.base import ToolError, NoAuthorizedData
 
 def _chuoi_unicode(node: exp.Expression) -> exp.Expression:
     """'Tồn cuối kỳ' -> N'Tồn cuối kỳ'. Chuỗi không có tiền tố N là varchar theo code page của DB:
@@ -81,6 +81,10 @@ class SQLPolicy:
             raise ToolError("Tenant của tài khoản ERP không hợp lệ hoặc không khớp request")
         document = PolicyDocument.model_validate(json.loads(Path(path).read_text(encoding="utf-8")))
         self.dialect = "postgres" if snapshot["database"]["dialect"] == "postgresql" else "tsql"
+        if self.dialect == "postgres" and access.is_static_admin:
+            # BE contract: business data requires explicit ABP grants, including Admin.
+            from dataclasses import replace
+            access = replace(access, is_static_admin=False)
         self.default_schema = "public" if self.dialect == "postgres" else "dbo"
         self.version = document.version + ":" + fingerprint(document.model_dump())[:16]
         self.tenant_id, self.tables, self.rules = principal.tenant_id, {}, {}
@@ -172,7 +176,7 @@ class SQLPolicy:
                 }[scope_name] + "; bộ lọc được engine bắt buộc áp dụng."
             self.tables[key] = table
         if not self.tables:
-            raise ToolError("Tài khoản chưa được cấp bảng/cột ERP phù hợp trong chính sách truy vấn")
+            raise NoAuthorizedData("Tài khoản chưa được cấp bảng/cột ERP phù hợp trong chính sách truy vấn")
         for info in self.tables.values():
             info["relations"] = [r for r in info["relations"] if r["target"].lower() in self.tables
                 and all(a.lower() in info["columns"] and b.lower() in self.tables[r["target"].lower()]["columns"] for a, b in r["columns"])]

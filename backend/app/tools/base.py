@@ -22,6 +22,14 @@ class ToolError(ValueError):
     """Tham số gọi tool không hợp lệ - chặn ngay, không đoán ý người dùng."""
 
 
+class NoAuthorizedData(ToolError):
+    """No business table is authorized for this principal."""
+
+
+class NoMatchingData(ToolError):
+    """No authorized business source or matching SELECT rows."""
+
+
 _JSON_TYPES: list[tuple[type, str]] = [
     (bool, "boolean"),
     (int, "integer"),

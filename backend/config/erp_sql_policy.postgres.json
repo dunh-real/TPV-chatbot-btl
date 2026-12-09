@@ -1,11 +1,9 @@
 {
-  "version": "1-postgresql-readonly-20261208",
+  "version": "3-be-abp-20261209",
   "tables": {
-    "public.Dms_WorkDepartment": {
+    "public.Dms_Employee": {
       "permissions_any": [
-        "Hrm.EmployeeProfile.View",
-        "Asm.Asset.View",
-        "Hrm.EmployeeProfile.ViewMine"
+        "Dms.Employee"
       ],
       "columns": [
         "Id",
@@ -13,82 +11,70 @@
         "CreationTime",
         "IsDeleted",
         "DeletionTime",
+        "Code",
+        "UserId",
+        "FullName",
+        "WorkDepartmentId",
+        "WorkPositionId"
+      ],
+      "scope_permissions": {
+        "tenant": [
+          "Dms.Employee"
+        ]
+      },
+      "meaning": "Danh sách cán bộ hiện tại. Đếm theo Id nhân viên, không đếm dòng JOIN hồ sơ. UserId là tài khoản, khác Id nhân viên."
+    },
+    "public.Dms_TenantInfo": {
+      "permissions_any": [
+        "Dms.TenantInfo"
+      ],
+      "columns": [
+        "Id",
+        "TenantId",
+        "CreationTime",
+        "IsDeleted",
+        "DeletionTime",
+        "TenantParentId",
+        "Website"
+      ],
+      "scope_permissions": {
+        "tenant": [
+          "Dms.TenantInfo"
+        ]
+      },
+      "meaning": "Thông tin đơn vị trong tenant; quan hệ cha/con không mở quyền đọc tenant khác."
+    },
+    "public.Dms_WorkDepartment": {
+      "permissions_any": [
+        "Dms.WorkDepartment"
+      ],
+      "columns": [
+        "Id",
+        "TenantId",
+        "CreationTime",
+        "IsDeleted",
+        "DeletionTime",
+        "ParentId",
         "Code",
         "DepartmentCode",
         "DisplayName",
         "Describe"
       ],
+      "scope_permissions": {
+        "tenant": [
+          "Dms.WorkDepartment"
+        ]
+      },
+      "meaning": "Danh mục phòng ban hiện tại. Có quyền đọc toàn tenant, không giới hạn theo phòng ban.",
       "lookup_columns": [
         "Code",
         "DepartmentCode",
         "DisplayName"
-      ],
-      "meaning": "Danh mục phòng ban. Không dùng phòng ban hiện tại để loại bỏ hồ sơ lịch sử khi câu hỏi không yêu cầu.",
-      "department_column": "Id",
-      "scope_permissions": {
-        "tenant": [
-          "Hrm.EmployeeProfile.View",
-          "Asm.Asset.View"
-        ],
-        "department": [
-          "Hrm.EmployeeProfile.ViewMine"
-        ]
-      }
+      ]
     },
     "public.Dms_WorkPosition": {
       "permissions_any": [
-        "Hrm.EmployeeProfile.View",
-        "Hrm.EmployeeProfile.ViewMine"
-      ],
-      "columns": [
-        "Id",
-        "TenantId",
-        "CreationTime",
-        "IsDeleted",
-        "DeletionTime",
-        "Code",
-        "Name"
-      ],
-      "lookup_columns": [
-        "Code",
-        "Name"
-      ],
-      "meaning": "Danh mục chức vụ."
-    },
-    "public.Hrm_EmployeeProfile": {
-      "permissions_any": [
-        "Hrm.EmployeeProfile.View",
-        "Hrm.EmployeeProfile.ViewMine"
-      ],
-      "columns": [
-        "Id",
-        "TenantId",
-        "CreationTime",
-        "IsDeleted",
-        "DeletionTime",
-        "WorkDepartmentId",
-        "WorkPositionId",
-        "HireDate",
-        "ResignationDate",
-        "EmployeeId",
-        "EmployeeCode",
-        "FullName"
-      ],
-      "meaning": "Hồ sơ nhân sự trong phạm vi quyền ERP; được đọc mã và họ tên trong danh sách cột cho phép, không cấp giấy tờ, liên hệ, lương. HireDate là ngày tuyển/vào làm, CreationTime chỉ là ngày tạo hồ sơ; không tự thay HireDate thiếu bằng CreationTime. Thống kê cuối kỳ cần xác nhận quy tắc HireDate và ResignationDate, nhất là trường hợp nghỉ đúng ngày chốt. Phòng ban và chức vụ hiện tại không phải snapshot lịch sử đầy đủ.",
-      "self_column": "EmployeeId",
-      "department_column": "WorkDepartmentId",
-      "scope_permissions": {
-        "tenant": [
-          "Hrm.EmployeeProfile.View"
-        ],
-        "self": [
-          "Hrm.EmployeeProfile.ViewMine"
-        ]
-      }
-    },
-    "public.Asm_Assets": {
-      "permissions_any": [
-        "Asm.Asset.View"
+        "Dms.WorkPosition"
       ],
       "columns": [
         "Id",
@@ -98,23 +84,53 @@
         "DeletionTime",
         "Code",
         "Name",
-        "AssetCategoryId",
-        "Status",
-        "Quantity",
-        "WorkDepartmentId",
-        "LastModificationTime"
+        "Note",
+        "IsActive",
+        "IsManager",
+        "Numbering",
+        "Order"
       ],
-      "meaning": "Danh mục tài sản; COUNT đếm hồ sơ, Quantity là số lượng ghi trên hồ sơ, không phải số lượng cấp phát. Tổng số lượng cộng Quantity theo đúng nhóm, giữ Quantity=0; ý nghĩa NULL chưa được xác nhận, không tự coi là 1 hoặc âm thầm coi là 0. Status là mã enum chưa xác nhận; chưa xóa không đồng nghĩa đang sử dụng. Phòng ban và số lượng hiện tại không tái dựng được lịch sử chính xác.",
-      "department_column": "WorkDepartmentId",
       "scope_permissions": {
         "tenant": [
-          "Asm.Asset.View"
+          "Dms.WorkPosition"
         ]
-      }
+      },
+      "meaning": "Danh mục chức vụ trong tenant.",
+      "lookup_columns": [
+        "Code",
+        "Name"
+      ]
     },
-    "public.Asm_AssetCategories": {
+    "public.Hrm_EmployeeProfile": {
       "permissions_any": [
-        "Asm.Asset.View"
+        "Hrm.EmployeeProfile.View"
+      ],
+      "columns": [
+        "Id",
+        "TenantId",
+        "CreationTime",
+        "IsDeleted",
+        "DeletionTime",
+        "EmployeeId",
+        "EmployeeCode",
+        "FullName",
+        "WorkDepartmentId",
+        "WorkPositionId",
+        "EmploymentStatusId",
+        "HireDate",
+        "OfficialDate",
+        "ResignationDate"
+      ],
+      "scope_permissions": {
+        "tenant": [
+          "Hrm.EmployeeProfile.View"
+        ]
+      },
+      "meaning": "Hồ sơ nhân sự. HireDate là ngày vào làm, CreationTime chỉ là ngày tạo bản ghi. Không tự suy snapshot lịch sử từ dữ liệu hiện tại. JOIN với nhân viên cần tránh nhân dòng."
+    },
+    "public.Hrm_EmployeeStatus": {
+      "permissions_any": [
+        "Hrm.EmployeeProfile.View"
       ],
       "columns": [
         "Id",
@@ -123,23 +139,25 @@
         "IsDeleted",
         "DeletionTime",
         "Code",
-        "Name"
+        "Name",
+        "Note",
+        "IsActive",
+        "IsDefault"
       ],
+      "scope_permissions": {
+        "tenant": [
+          "Hrm.EmployeeProfile.View"
+        ]
+      },
+      "meaning": "Danh mục trạng thái nhân sự. Không tự gán ý nghĩa cho Id số; đọc Code/Name thực tế.",
       "lookup_columns": [
         "Code",
         "Name"
-      ],
-      "meaning": "Danh mục loại tài sản."
+      ]
     }
   },
   "users": {},
-  "admin_columns": {
-    "public.Hrm_EmployeeProfile": [
-      "Gender",
-      "DateOfBirth",
-      "EducationLevel"
-    ]
-  },
+  "admin_columns": {},
   "denied_tables": [
     "public.AbpUsers",
     "public.AbpPermissions",
@@ -178,6 +196,10 @@
     "PersonalEmail",
     "EmailAddress",
     "Salary",
-    "BasicSalary"
+    "BasicSalary",
+    "DoB",
+    "Phone",
+    "Email",
+    "InsuranceNumber"
   ]
 }
