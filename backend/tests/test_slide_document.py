@@ -147,7 +147,7 @@ async def test_document_queue_minio_fallback_and_history(environment, monkeypatc
             data['slides'][0]['items'][0]['source_ids'] = [blocks[0]['id']]
             return data
     class Unavailable:
-        async def get_template(self): raise PresentonError('offline')
+        async def get_template(self, name=None): raise PresentonError('offline')
     monkeypatch.setattr(doc,'get_llm',LLM)
     monkeypatch.setattr(renderer,'get_presenton',Unavailable)
     response = await c.post('/api/tasks',json={'kind':'Slide','parameters':{

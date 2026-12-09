@@ -223,6 +223,9 @@ class PresentationState(TypedDict, total=False):
     request: str
     history: list[dict[str, str]]
     inputs: dict[str, Any]
+    slide_template: str
+    theme: str | None
+    font: str | None
 
     # --- trung gian (tái dùng phần lấy số liệu của workflow 4) ---
     params: dict[str, Any]

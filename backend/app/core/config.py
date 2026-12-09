@@ -313,8 +313,8 @@ class Settings(BaseSettings):
     # bình thường, NHƯNG endpoint sinh slide chặn cứng theo `DEFAULT_TEMPLATES`
     # và trả 400 cho mọi tên khác không có tiền tố "custom-".
     presenton_template: str = "modern"
-    # Ép lại font cho file .pptx sau khi Presenton xuất ra. Presenton không cho
-    # chọn font (xem app/documents/font_slide.py). Để trống = giữ font template.
+    # Ép lại font cho file .pptx sau khi Presenton xuất ra. Để trống = giữ nguyên
+    # font thiết kế của template. Giữ mặc định cũ cho request không gửi font.
     presenton_font: str = "Times New Roman"
     # 0 = code tự tính theo lượng số liệu thật sự có.
     presenton_n_slides: int = 0

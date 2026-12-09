@@ -367,7 +367,8 @@ def _output_path(params: dict[str, Any]) -> Path:
     return Path(get_settings().output_dir) / f"{stem}.pptx"
 
 
-def _chart_slides(data: dict[str, Any], params: dict[str, Any]) -> dict[str, SlideSpec]:
+def _chart_slides(data: dict[str, Any], params: dict[str, Any],
+                  *, dark: bool = False) -> dict[str, SlideSpec]:
     """Slide biểu đồ của đường lùi, theo đúng bộ dữ liệu và đúng hàm vẽ của đường Presenton."""
     from app.documents import slide_deck as sd
     from app.documents.charts import chart_for
@@ -375,7 +376,7 @@ def _chart_slides(data: dict[str, Any], params: dict[str, Any]) -> dict[str, Sli
     slides: dict[str, SlideSpec] = {}
     for ds in sd.build_datasets(data, params):
         try:
-            png = chart_for(ds)
+            png = chart_for(ds, transparent=True, dark=dark)
         except ValueError as exc:   # bộ dữ liệu không vẽ được: bỏ biểu đồ, bảng chi tiết vẫn còn
             logger.warning("Không vẽ được biểu đồ %s: %s", ds.key, exc)
             continue
@@ -384,9 +385,10 @@ def _chart_slides(data: dict[str, Any], params: dict[str, Any]) -> dict[str, Sli
     return slides
 
 
-def _fallback_deck(data: dict[str, Any], params: dict[str, Any]) -> DeckSpec:
+def _fallback_deck(data: dict[str, Any], params: dict[str, Any],
+                   *, dark: bool = False) -> DeckSpec:
     """Bộ slide đường lùi: 100% do code dựng, không một chữ nào của LLM."""
-    charts = _chart_slides(data, params)
+    charts = _chart_slides(data, params, dark=dark)
     if "queries" in data:
         deck = query_deck(data["queries"])
         deck.slides[1:1] = list(charts.values())      # biểu đồ ngay sau bìa, trước các bảng
@@ -465,10 +467,19 @@ async def _render_local(state: dict[str, Any], output_path: Path, ly_do: Excepti
                 table=SlideTable(page["columns"], page["rows"]) if page["rows"] else None,
                 notes="Nguồn: " + ", ".join(dict.fromkeys(ids))))
     else:
-        spec = await anyio.to_thread.run_sync(lambda: _fallback_deck(state["data"], state["params"]))
+        from app.documents import slide_deck as sd
+        dark = sd.is_dark_theme(state.get("theme"))
+        spec = await anyio.to_thread.run_sync(
+            lambda: _fallback_deck(state["data"], state["params"], dark=dark))
     if count_slides(spec.slides) > getattr(get_settings(), "slide_max_slides", 15):
         return {"error": "Nội dung vượt giới hạn slide; hãy thu hẹp phạm vi", "output_path": ""}
-    path = await anyio.to_thread.run_sync(lambda: build_pptx(spec, output_path))
+    theme_name = state.get("theme")
+    path = await anyio.to_thread.run_sync(lambda: build_pptx(spec, output_path, theme=theme_name))
+    if state.get("font"):
+        from app.documents.font_slide import doi_font
+        def apply_font():
+            path.write_bytes(doi_font(path.read_bytes(), state["font"]))
+        await anyio.to_thread.run_sync(apply_font)
     return {
         "output_path": str(path),
         "engine": "local",
@@ -638,7 +649,8 @@ async def _ten_don_vi(inputs: dict[str, Any]) -> str:
     return str(name).strip() if name else f"Đơn vị thuê bao {tenant}"
 
 
-async def _upload_charts(presenton: Any, template: dict[str, Any], plan: list[Any]) -> dict[str, str]:
+async def _upload_charts(presenton: Any, template: dict[str, Any], plan: list[Any],
+                         *, dark: bool = False) -> dict[str, str]:
     """Vẽ biểu đồ của từng slide biểu đồ (đúng tỷ lệ ô của layout) và tải lên Presenton.
 
     Vẽ một lần cho mọi lượt dựng lại deck: ảnh không đổi khi chỉ dựng lại phần slide.
@@ -653,7 +665,7 @@ async def _upload_charts(presenton: Any, template: dict[str, Any], plan: list[An
         ds, size = p.dataset, sd.chart_slot(template, p.layout)
         try:
             # Nền trong suốt: ảnh nằm trên khung màu của layout, không thành một mảng trắng.
-            png = await anyio.to_thread.run_sync(lambda: chart_for(ds, size, transparent=True))
+            png = await anyio.to_thread.run_sync(lambda: chart_for(ds, size, transparent=True, dark=dark))
         except ValueError as exc:
             raise sd.DeckBuildError(f"Không vẽ được biểu đồ {ds.key}: {exc}") from exc
         images[ds.key] = await presenton.upload_image(png, f"chart_{ds.key}_{uuid.uuid4().hex[:8]}.png")
@@ -671,8 +683,8 @@ async def _render_direct(state: dict[str, Any], output_path: Path) -> dict[str, 
     assumptions = list(state.get("assumptions", []))
     started = time.monotonic()
 
+    ten_template = (state.get("slide_template") or getattr(settings, "presenton_template", "modern") or "modern").strip()
     if state.get("document_outline"):
-        ten_template = settings.presenton_template
         outline = state["document_outline"]
         plan = sd.chuyen_template(sd.build_document_plan(outline, state["sources"]), ten_template)
         return await _render_plan(state, output_path, plan, outline["title"], ten_template,
@@ -684,7 +696,6 @@ async def _render_direct(state: dict[str, Any], output_path: Path) -> dict[str, 
     report_date = date.today().strftime("%d/%m/%Y")
 
     # Số hợp lệ cho chữ Qwen: dữ liệu gốc + số kỳ + mọi số code đã viết (tỷ lệ...).
-    ten_template = getattr(settings, "presenton_template", "modern") or "modern"
     limits = {**SUMMARY_LIMITS, **sd.HO_SO.get(ten_template, {}).get("summary", {})}
     base_plan = sd.chuyen_template(
         sd.build_plan(data, params, unit, datasets, None, report_date, ten_template), ten_template)
@@ -719,11 +730,13 @@ async def _render_plan(state, output_path, plan, title, ten_template, unit, repo
     presenton = get_presenton()
     deck_check: dict[str, Any] = {}
     try:
+        theme_name = state.get("theme")
         t0 = time.monotonic()
-        template = await presenton.get_template()
+        template = await presenton.get_template(ten_template)
         timings["presenton_template"] = round(time.monotonic() - t0, 1)
         t0 = time.monotonic()
-        chart_images = await _upload_charts(presenton, template, plan)
+        chart_images = await _upload_charts(presenton, template, plan,
+                                            dark=sd.is_dark_theme(theme_name))
         timings["charts"] = round(time.monotonic() - t0, 1)
         pid = ""
         for attempt in range(1, MAX_DECK_ATTEMPTS + 1):
@@ -731,7 +744,8 @@ async def _render_plan(state, output_path, plan, title, ten_template, unit, repo
             pid = await presenton.create_blank()
             built = [sd.build_slide(p, i, pid, template, chart_images) for i, p in enumerate(plan)]
             try:
-                await presenton.update_deck(pid, title, sd.theme_cho(ten_template, template["theme"]),
+                await presenton.update_deck(pid, title,
+                                            sd.theme_cho(ten_template, template["theme"], theme_name),
                                             [s for s, _ in built])
                 deck_check = sd.verify_deck(await presenton.get_deck(pid), plan, [r for _, r in built])
             except PresentonError:
@@ -748,7 +762,7 @@ async def _render_plan(state, output_path, plan, title, ten_template, unit, repo
                                  f"{MAX_DECK_ATTEMPTS} lần: {deck_check['issues'][:3]}")
         t0 = time.monotonic()
         try:
-            content = await presenton.export_deck(pid, "pptx")
+            content = await presenton.export_deck(pid, "pptx", font=state.get("font"))
         except PresentonError:
             await presenton.delete_deck(pid)  # không để lại deck mồ côi trên Presenton
             raise
@@ -791,7 +805,9 @@ async def _render_generate(state: dict[str, Any], output_path: Path) -> dict[str
         deck = await get_presenton().generate(
             state["brief"], n_slides=state["n_slides"],
             slides_markdown=state["slides_markdown"],
-            instructions=instructions_for(state["data"]))
+            instructions=instructions_for(state["data"]),
+            template=state.get("slide_template") or None,
+            font=state.get("font"))
     except PresentonError as exc:
         return await _render_local(state, output_path, exc)
 

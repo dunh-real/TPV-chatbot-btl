@@ -557,7 +557,7 @@ def test_duong_lui_co_bieu_do_cung_ham_ve_voi_duong_presenton():
     charts = [s for s in deck.slides if s.kind == "chart"]
     datasets = sd.build_datasets(DATA, PARAMS)
     assert [c.title for c in charts] == [d.title for d in datasets]
-    assert [c.chart for c in charts] == [chart_for(d) for d in datasets]   # cùng hàm vẽ, cùng hình
+    assert [c.chart for c in charts] == [chart_for(d, transparent=True) for d in datasets]   # cùng hàm vẽ, cùng hình
 
 
 def test_o_chi_tieu_giu_nguyen_bien_dong_da_tinh_san():
@@ -687,7 +687,7 @@ class FakeDirectPresenton:
                             e["data"] = "/static/images/placeholder.jpg"
         return {"id": pid, "slides": slides}
 
-    async def export_deck(self, pid, export_as="pptx"):
+    async def export_deck(self, pid, export_as="pptx", *, font=None):
         from app.documents.slide_deck import ui_texts
 
         if getattr(self, "loi_export", None):

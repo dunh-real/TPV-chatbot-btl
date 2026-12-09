@@ -124,7 +124,8 @@ class PresentonClient:
     # ----------------------------------------------------------- dựng slide --
     async def generate(self, content: str, *, n_slides: int, instructions: str = "",
                        slides_markdown: list[str] | None = None,
-                       template: str | None = None, language: str = "Vietnamese") -> Deck:
+                       template: str | None = None, language: str = "Vietnamese",
+                       font: str | None = None) -> Deck:
         """Dựng bộ slide và tải file về dạng bytes. Chặn cho tới khi xong hoặc lỗi.
 
         `slides_markdown` là đường đang dùng: một chuỗi markdown = một slide.
@@ -145,9 +146,9 @@ class PresentonClient:
         # Ép font ngay sau khi tải: Presenton không có tham số font, và file
         # xuống đây đã là .pptx thật nên sửa ở đây là chỗ rẻ nhất.
         noi_dung = await asyncio.to_thread(them_png_du_phong, await self._download(remote_path))
-        if self.settings.presenton_font:
-            noi_dung = await asyncio.to_thread(
-                doi_font, noi_dung, self.settings.presenton_font)
+        target_font = self.settings.presenton_font if font is None else font
+        if target_font:
+            noi_dung = await asyncio.to_thread(doi_font, noi_dung, target_font)
 
         return Deck(
             presentation_id=str(result.get("presentation_id") or ""),
@@ -298,8 +299,9 @@ class PresentonClient:
     async def get_deck(self, presentation_id: str) -> dict[str, Any]:
         return await self._json("GET", f"/api/v1/ppt/presentation/{presentation_id}", "đọc lại deck")
 
-    async def export_deck(self, presentation_id: str, export_as: str = "pptx") -> bytes:
-        """Xuất file và tải về. Với .pptx thì ép font như đường cũ."""
+    async def export_deck(self, presentation_id: str, export_as: str = "pptx",
+                          *, font: str | None = None) -> bytes:
+        """Xuất file và tải về. Với .pptx thì ép font nếu có cấu hình/yêu cầu."""
         data = await self._json("POST", f"/api/v1/ppt/presentation/{presentation_id}/export",
                                 f"xuất {export_as}", json={"export_as": export_as},
                                 timeout=self.settings.presenton_export_timeout)
@@ -309,8 +311,9 @@ class PresentonClient:
         if export_as == "pptx":
             # Ảnh SVG thuần (không PNG dự phòng): PowerPoint trên Windows không hiển thị/đòi sửa file.
             content = await asyncio.to_thread(them_png_du_phong, content)
-        if export_as == "pptx" and self.settings.presenton_font:
-            content = await asyncio.to_thread(doi_font, content, self.settings.presenton_font)
+        target_font = self.settings.presenton_font if font is None else font
+        if export_as == "pptx" and target_font:
+            content = await asyncio.to_thread(doi_font, content, target_font)
         return content
 
     async def delete_deck(self, presentation_id: str) -> None:

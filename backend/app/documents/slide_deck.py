@@ -57,10 +57,25 @@ M_CARDS = "title_over_cards_layout_8558"        # 2-6 thẻ đánh số: chỉ t
 M_CHART = "title_chart_analysis_sections_9322"  # biểu đồ cột + 1-4 ý nổi bật bên cạnh
 M_TABLE = "title_table_with_accents_1720"
 
+# Template pulse (Presenton): Navy #18324A trên nền trắng, có thanh dọc bên trái.
+P_TITLE = "cover_title_with_vertical_sidebar_and_metadata_footer_6779"
+P_CARDS_3 = "split_hero_with_heading_and_image_cards_1766"
+P_CARDS_4 = "split_hero_with_title_and_image_cards_4429"
+P_CHART = "split_title_summary_chart_with_vertical_sidebar_6043"
+P_TABLE = "split_headline_summary_with_comparison_table_6598"
+
+# Template civic (Presenton): Tối giản xám sáng #ECECEC, nhấn đen #000000.
+C_TITLE = "editorial_cover_with_capsule_image_and_summary_6927"
+C_CARDS = "hanging_numbered_nodes_with_summary_cards_6120"
+C_CHART = "header_with_chart_and_progress_metric_cards_1649"
+C_TABLE = "dark_sidebar_with_intro_and_comparison_table_3150"
+
 # Khác biệt theo template: số dòng/cột một trang bảng, độ dài chữ Qwen viết (vừa ô của layout).
 HO_SO: dict[str, dict[str, Any]] = {
     "modern": {},
     "momentum": {"table_rows": 8, "table_cols": 4, "summary": {"tong_quan": 180, "nhan_xet": 135}},
+    "pulse": {"table_rows": 8, "table_cols": 5, "summary": {"tong_quan": 190, "nhan_xet": 180}},
+    "civic": {"table_rows": 8, "table_cols": 4, "summary": {"tong_quan": 220, "nhan_xet": 200}},
 }
 
 
@@ -699,6 +714,33 @@ def _table_pages(title: str, columns: list[str], rows: list[list[str]], intro: s
     return out
 
 
+def _tach_tieu_de_y(text: str, index: int) -> tuple[str, str]:
+    """Nếu ý bắt đầu bằng nhãn ngắn (vd 'Bước 1: ...'), tách làm tiêu đề thẻ thay vì 'Ý 1'."""
+    clean = " ".join(str(text or "").split())
+    if ":" in clean:
+        head, _, tail = clean.partition(":")
+        head, tail = head.strip(), tail.strip()
+        if 2 <= len(head) <= 32 and len(tail) >= 10:
+            return head, tail
+    return f"Ý {index}", clean
+
+
+def _chia_nhom_can_doi(items: list[Any], max_per_slide: int = 4) -> list[list[Any]]:
+    """Chia danh sách thành các trang cân đối (vd 5 -> 3+2, 6 -> 3+3) thay vì 4+1."""
+    n = len(items)
+    if n <= max_per_slide:
+        return [items]
+    pages = (n + max_per_slide - 1) // max_per_slide
+    base, extra = divmod(n, pages)
+    out: list[list[Any]] = []
+    idx = 0
+    for p_idx in range(pages):
+        size = base + (1 if p_idx < extra else 0)
+        out.append(items[idx:idx + size])
+        idx += size
+    return out
+
+
 def build_document_plan(outline, sources):
     """Nội dung tài liệu dùng layout sẵn có; nguồn đầy đủ giữ trong ghi chú."""
     by_id = {s["id"]: s for s in sources}
@@ -714,13 +756,18 @@ def build_document_plan(outline, sources):
                 texts={"main_heading": page["title"], "intro_paragraph": "Trích từ tài liệu nguồn"},
                 table=(page["columns"], page["rows"])))
         else:
-            items = [{"card_title": f"Ý {i}", "card_caption": x["text"]}
-                     for i, x in enumerate(page["items"], 1)]
-            if len(items) == 1:
-                items.append({"card_title": "Nguồn", "card_caption": "Chi tiết xem ghi chú slide."})
-            plan.append(SlidePlan(layout=LAYOUT_GRID, role="content", note=note,
-                texts={"large_heading": page["title"], "supporting_paragraph": "Tóm lược nội dung tài liệu"},
-                lists={"grid_1": items}, icons=["file-text"] * len(items)))
+            raw_items = []
+            for i, x in enumerate(page["items"], 1):
+                title_i, desc_i = _tach_tieu_de_y(x["text"], i)
+                raw_items.append({"card_title": title_i, "card_caption": desc_i})
+            if len(raw_items) == 1:
+                raw_items.append({"card_title": "Nguồn", "card_caption": "Chi tiết xem ghi chú slide."})
+            chunks = _chia_nhom_can_doi(raw_items, max_per_slide=4)
+            for c_idx, chunk in enumerate(chunks, 1):
+                slide_title = page["title"] if len(chunks) == 1 else f"{page['title']} ({c_idx}/{len(chunks)})"
+                plan.append(SlidePlan(layout=LAYOUT_GRID, role="content", note=note,
+                    texts={"large_heading": slide_title, "supporting_paragraph": "Tóm lược nội dung tài liệu"},
+                    lists={"grid_1": chunk}, icons=["file-text"] * len(chunk)))
     return plan
 
 
@@ -1106,14 +1153,45 @@ def _table_ui_momentum(base: dict[str, Any], columns: list[str], rows: list[list
 _M_NOI_DUNG = {M_STEPS, M_CARDS, M_CHART, M_TABLE}
 
 
-def _thu_tieu_de(ui: dict[str, Any], size: float = 68.0) -> None:
-    """Tiêu đề momentum cỡ 82-89, giãn dòng 0.9: chữ có phần dưới dòng (p, g, y) đè lên đoạn giới thiệu
-    đặt ngay dưới (cách ~80px). Cỡ 68 giữ được độ đậm của template mà không chạm đoạn dưới."""
+def _table_ui_chung(base: dict[str, Any], columns: list[str], rows: list[list[str]]) -> dict[str, Any]:
+    """Điền bảng cho các template mới (pulse, civic): co cỡ chữ vừa đủ 8 dòng."""
+    ui = copy.deepcopy(base)
+
+    def walk(elems: list[dict[str, Any]]) -> None:
+        for e in elems:
+            if e.get("type") == "table" and e.get("columns") and e.get("rows"):
+                head, body = copy.deepcopy(e["columns"][0]), copy.deepcopy(e["rows"][0][0])
+                for cell in (head, body):
+                    for holder in [cell, *(cell.get("runs") or [])]:
+                        if isinstance(holder.get("font"), dict):
+                            holder["font"]["size"] = min(float(holder["font"].get("size") or 15.0), 15.0)
+                e["columns"] = [_cell(head, col) for col in columns]
+                e["rows"] = [[_cell(body, val) for val in row] for row in rows]
+                e["max_columns"], e["max_rows"] = len(columns), max(len(rows), 1)
+                e["min_columns"], e["min_rows"] = 1, 1
+            for k in e.get("children") or []:
+                walk([k])
+            if e.get("child"):
+                walk([e["child"]])
+
+    for c in ui["components"]:
+        walk(c.get("elements", []))
+    return ui
+
+
+def _dat_co_chu(e: dict[str, Any], size: float) -> None:
+    for holder in [e, *(e.get("runs") or [])]:
+        if isinstance(holder.get("font"), dict):
+            holder["font"]["size"] = size
+
+
+def _thu_tieu_de(ui: dict[str, Any], size: float = 64.0) -> None:
+    """Co cỡ chữ tiêu đề momentum theo độ dài thực tế: tránh cắt cụt chữ hoặc đè xuống dòng dưới."""
     def walk(e: dict[str, Any]) -> None:
-        if e.get("type") == "text" and (e.get("font") or {}).get("size", 0) >= 80:
-            for holder in [e, *(e.get("runs") or [])]:
-                if isinstance(holder.get("font"), dict):
-                    holder["font"]["size"] = size
+        if e.get("type") == "text" and (e.get("font") or {}).get("size", 0) >= 60:
+            txt = _run_text(e)
+            target = 42.0 if len(txt) > 28 else 52.0 if len(txt) > 18 else size
+            _dat_co_chu(e, target)
         for k in e.get("children") or []:
             walk(k)
         if e.get("child"):
@@ -1121,6 +1199,79 @@ def _thu_tieu_de(ui: dict[str, Any], size: float = 68.0) -> None:
     for c in ui["components"]:
         for e in c["elements"]:
             walk(e)
+
+
+def _dieu_chinh_the(card: dict[str, Any], card_w: float) -> None:
+    """Co giãn khung bên trong 1 thẻ theo chiều rộng mới `card_w`, mở rộng ô mô tả và tránh chữ trắng trên nền trắng."""
+    if isinstance(card.get("size"), dict):
+        card["size"]["width"] = card_w
+    kids = card.get("children") or []
+    # Nếu thẻ có chữ trắng (#FFFFFF) trên nền nhạt/thiếu nền -> chuyển chữ sang đậm để không tàng hình.
+    bg_hex = ""
+    for ch in kids:
+        if ch.get("type") == "container":
+            if isinstance(ch.get("size"), dict):
+                ch["size"]["width"] = card_w
+            bg_hex = str(((ch.get("fill") or {}).get("color")) or "").upper()
+    dark_bg = bg_hex in ("#2344B8", "#213EBB", "#1E293B", "#0F172A")
+
+    for ch in kids:
+        t = ch.get("type")
+        if t == "vector" and ch.get("shape") == "ellipse" and len(ch.get("points") or []) >= 2:
+            pts = ch["points"]
+            diam = abs(float(pts[1]["x"]) - float(pts[0]["x"])) or 104.0
+            left = round((card_w - diam) / 2.0, 1)
+            pts[0]["x"] = left
+            pts[1]["x"] = round(left + diam, 1)
+        elif t == "text":
+            name = ch.get("name") or ""
+            pos = ch.setdefault("position", {})
+            sz = ch.setdefault("size", {})
+            if name == "card_badge_label" or float(pos.get("y") or 0) < 80:
+                w = float(sz.get("width") or 48.0)
+                pos["x"] = round((card_w - w) / 2.0, 1)
+            else:
+                pad = 20.0
+                pos["x"] = pad
+                sz["width"] = round(max(120.0, card_w - 2.0 * pad), 1)
+                txt = _run_text(ch)
+                if name in ("card_description", "step_description"):
+                    pos["y"] = min(float(pos.get("y") or 245.0), 240.0)
+                    sz["height"] = max(float(sz.get("height") or 74.0), 170.0)
+                    if len(txt) > 130:
+                        _dat_co_chu(ch, 13.5)
+                    elif len(txt) > 90:
+                        _dat_co_chu(ch, 14.5)
+                elif name in ("card_title", "step_heading") and len(txt) > 22:
+                    _dat_co_chu(ch, 16.0)
+                if not dark_bg:
+                    for holder in [ch, *(ch.get("runs") or [])]:
+                        if isinstance(holder.get("font"), dict) and str(holder["font"].get("color", "")).upper() == "#FFFFFF":
+                            holder["font"]["color"] = "#0F172A"
+
+
+def _can_giua_hang(elems: list[dict[str, Any]]) -> None:
+    """Căn giữa và tính lại kích thước thẻ cho hàng ngang (2-4 thẻ vừa khít container 1168px)."""
+    for e in elems:
+        if e.get("type") == "flex" and e.get("direction") == "row":
+            kids = e.get("children") or []
+            if e.get("justify_content") == "flex-start":
+                e["justify_content"] = "center"
+            if 1 <= len(kids) <= 4 and any(k.get("type") == "group" for k in kids):
+                n = len(kids)
+                container_w = float((e.get("size") or {}).get("width") or 1168.0)
+                gap = 24.0 if n <= 3 else 18.0
+                card_w = round(min(340.0, (container_w - gap * (n - 1)) / n), 1)
+                e["gap"] = gap
+                for k in kids:
+                    if k.get("type") == "group":
+                        _dieu_chinh_the(k, card_w)
+            elif not e.get("gap") and 1 < len(kids) <= 3:
+                e["gap"] = 24.0
+        for k in e.get("children") or []:
+            _can_giua_hang([k])
+        if e.get("child"):
+            _can_giua_hang([e["child"]])
 
 
 def build_slide(p: SlidePlan, index: int, presentation_id: str, template: dict[str, Any],
@@ -1131,12 +1282,18 @@ def build_slide(p: SlidePlan, index: int, presentation_id: str, template: dict[s
         raise DeckBuildError(f"Template thiếu layout {p.layout}")
     ui = copy.deepcopy(layouts[p.layout])
     if p.table is not None:
-        ui = (_table_ui_momentum if p.layout == M_TABLE else _table_ui)(ui, *p.table)
-    if p.layout in _M_NOI_DUNG:
-        _thu_tieu_de(ui)
+        if p.layout == M_TABLE:
+            ui = _table_ui_momentum(ui, *p.table)
+        elif p.layout in (P_TABLE, C_TABLE):
+            ui = _table_ui_chung(ui, *p.table)
+        else:
+            ui = _table_ui(ui, *p.table)
     rep = FillReport(page=index + 1)
     for c in ui["components"]:
         _fill(c["elements"], p.texts, p.lists, p.icons, rep)
+        _can_giua_hang(c["elements"])
+    if p.layout in _M_NOI_DUNG:
+        _thu_tieu_de(ui)
     if p.role == "chart" and p.dataset:
         url = (chart_images or {}).get(p.dataset.key)
         if not url:
@@ -1223,11 +1380,117 @@ def _the(p: SlidePlan, list_name: str) -> list[dict[str, str]]:
     return p.lists.get(list_name) or []
 
 
+def _chuyen_pulse(plan: list[SlidePlan]) -> list[SlidePlan]:
+    """Kế hoạch chuẩn -> layout của template `pulse`."""
+    out: list[SlidePlan] = []
+    for p in plan:
+        t = p.texts
+        if p.role == "title":
+            out.append(SlidePlan(layout=P_TITLE, role="title", note=p.note, texts={
+                "title": _ngan(t["primary_heading"], 32),
+                "subtitle": t["supporting_paragraph"],
+                "website_url": t["card_primary_text"],
+            }))
+        elif p.role == "toc":
+            items = [{"card_marker": f"{int(x['badge_number']):02d}",
+                      "card_heading": _ngan(x["entry_title"], 17),
+                      "card_description": x["entry_description"]}
+                     for x in _the(p, "entry_grid")]
+            for c_idx, chunk in enumerate(_chia_nhom_can_doi(items, 4), 1):
+                h = t["header_text"] if len(items) <= 4 else f"{t['header_text']} ({c_idx})"
+                out.append(SlidePlan(layout=P_CARDS_4, role="toc", note=p.note,
+                                     texts={"title_accent": "Nội dung", "title_main": _ngan(h, 20)},
+                                     lists={"image_cards": chunk}))
+        elif p.role == "chart":
+            out.append(SlidePlan(layout=P_CHART, role="chart", note=p.note, dataset=p.dataset,
+                                 texts={"primary_title": _ngan(t["primary_heading"], 28),
+                                        "accent_title": "",
+                                        "summary_description": t["supporting_paragraph"]}))
+        elif p.role == "table":
+            out.append(SlidePlan(layout=P_TABLE, role="table", note=p.note, table=p.table,
+                                 texts={"headline_primary": _ngan(t["main_heading"], 32),
+                                        "headline_secondary": "",
+                                        "summary_description": t["intro_paragraph"]}))
+        else:
+            raw = _the(p, "card_stack") if p.role in ("scope", "highlights", "notes") else _the(p, "grid_1")
+            heading = t.get("section_heading") or t.get("large_heading") or "Nội dung"
+            summary = t.get("body_paragraph") or t.get("supporting_paragraph") or ""
+            items = [{"card_marker": f"{k:02d}",
+                      "card_heading": _ngan(x.get("card_title", ""), 17),
+                      "card_description": x.get("card_description") or x.get("card_caption") or ""}
+                     for k, x in enumerate(raw, 1)]
+            chunks = _chia_nhom_can_doi(items, 4)
+            for c_idx, chunk in enumerate(chunks, 1):
+                h = heading if len(chunks) == 1 else f"{heading} ({c_idx}/{len(chunks)})"
+                if len(chunk) <= 3:
+                    out.append(SlidePlan(layout=P_CARDS_3, role=p.role, note=p.note,
+                                         texts={"title_lead": _ngan(h, 24), "title_emphasis": "",
+                                                "summary": summary},
+                                         lists={"image_cards": chunk}))
+                else:
+                    out.append(SlidePlan(layout=P_CARDS_4, role=p.role, note=p.note,
+                                         texts={"title_accent": "", "title_main": _ngan(h, 24)},
+                                         lists={"image_cards": chunk}))
+    return out
+
+
+def _chuyen_civic(plan: list[SlidePlan]) -> list[SlidePlan]:
+    """Kế hoạch chuẩn -> layout của template `civic`."""
+    out: list[SlidePlan] = []
+    for p in plan:
+        t = p.texts
+        if p.role == "title":
+            out.append(SlidePlan(layout=C_TITLE, role="title", note=p.note, texts={
+                "top_marker": _ngan(t["card_primary_text"], 28),
+                "title": _ngan(t["primary_heading"], 42),
+                "subtitle": _ngan(t["supporting_paragraph"], 69),
+                "summary_description": t["card_secondary_text"],
+            }))
+        elif p.role == "toc":
+            items = [{"card_heading": _ngan(x["entry_title"], 22),
+                      "card_description": x["entry_description"]}
+                     for x in _the(p, "entry_grid")]
+            for c_idx, chunk in enumerate(_chia_nhom_can_doi(items, 4), 1):
+                h = t["header_text"] if len(items) <= 4 else f"{t['header_text']} ({c_idx})"
+                out.append(SlidePlan(layout=C_CARDS, role="toc", note=p.note,
+                                     texts={"top_marker": "Mục lục", "title": h,
+                                            "description": "Các phần chính trong báo cáo."},
+                                     lists={"summary_cards": chunk}))
+        elif p.role == "chart":
+            out.append(SlidePlan(layout=C_CHART, role="chart", note=p.note, dataset=p.dataset,
+                                 texts={"top_marker": "Biểu đồ",
+                                        "title": _ngan(t["primary_heading"], 38),
+                                        "summary": t["supporting_paragraph"]}))
+        elif p.role == "table":
+            out.append(SlidePlan(layout=C_TABLE, role="table", note=p.note, table=p.table,
+                                 texts={"top_marker": _ngan(t["main_heading"], 28),
+                                        "introductory_description": t["intro_paragraph"]}))
+        else:
+            raw = _the(p, "card_stack") if p.role in ("scope", "highlights", "notes") else _the(p, "grid_1")
+            heading = t.get("section_heading") or t.get("large_heading") or "Nội dung"
+            summary = t.get("body_paragraph") or t.get("supporting_paragraph") or ""
+            items = [{"card_heading": _ngan(x.get("card_title", ""), 22),
+                      "card_description": x.get("card_description") or x.get("card_caption") or ""}
+                     for x in raw]
+            chunks = _chia_nhom_can_doi(items, 4)
+            for c_idx, chunk in enumerate(chunks, 1):
+                h = heading if len(chunks) == 1 else f"{heading} ({c_idx}/{len(chunks)})"
+                out.append(SlidePlan(layout=C_CARDS, role=p.role, note=p.note,
+                                     texts={"top_marker": "Báo cáo", "title": _ngan(h, 55),
+                                            "description": summary},
+                                     lists={"summary_cards": chunk}))
+    return out
+
+
 def chuyen_template(plan: list[SlidePlan], template: str) -> list[SlidePlan]:
     """Kế hoạch dựng theo ô của `modern` -> layout của `template`. Template chưa có ánh xạ: giữ nguyên.
 
     momentum: slide "điểm nổi bật" gộp vào cạnh biểu đồ (layout biểu đồ có sẵn cột ý chính), bớt
     một slide thẻ lặp lại cho mỗi bảng số liệu."""
+    if template == "pulse":
+        return _chuyen_pulse(plan)
+    if template == "civic":
+        return _chuyen_civic(plan)
     if template != "momentum":
         return plan
     out: list[SlidePlan] = []
@@ -1235,7 +1498,7 @@ def chuyen_template(plan: list[SlidePlan], template: str) -> list[SlidePlan]:
         t = p.texts
         if p.role == "title":
             m = re.match(r"^Báo cáo T(\d+)/(\d+)$", t["primary_heading"])
-            cover = f"Báo cáo\n{m.group(1)}/{m.group(2)}" if m else "Báo cáo\nsố liệu"
+            cover = f"Báo cáo\n{m.group(1)}/{m.group(2)}" if m else _ngan(t["primary_heading"], 48)
             out.append(SlidePlan(layout=M_TITLE, role="title", note=p.note, texts={
                 "cover_title": cover, "cover_subtitle": t["supporting_paragraph"],
                 "presenter_metadata": f"Đơn vị: {t['card_primary_text']}",
@@ -1247,11 +1510,14 @@ def chuyen_template(plan: list[SlidePlan], template: str) -> list[SlidePlan]:
                                       "agenda_item_description": _ngan(x["entry_title"], 18)}
                                      for x in _the(p, "entry_grid")[:8]]}))
         elif p.role == "scope":
-            out.append(SlidePlan(layout=M_STEPS, role="scope", note=p.note, icons=p.icons,
-                                 texts={"main_title": t["section_heading"], "intro_description": t["body_paragraph"]},
-                                 lists={"flex_elements": [{"step_heading": x["card_title"],
-                                                           "step_description": x["card_description"]}
-                                                          for x in _the(p, "card_stack")[:4]]}))
+            scope_chunks = _chia_nhom_can_doi(_the(p, "card_stack"), max_per_slide=4)
+            for c_idx, chunk in enumerate(scope_chunks, 1):
+                heading = t["section_heading"] if len(scope_chunks) == 1 else f"{t['section_heading']} ({c_idx}/{len(scope_chunks)})"
+                out.append(SlidePlan(layout=M_STEPS, role="scope", note=p.note, icons=p.icons,
+                                     texts={"main_title": heading, "intro_description": t["body_paragraph"]},
+                                     lists={"flex_elements": [{"step_heading": x["card_title"],
+                                                               "step_description": x["card_description"]}
+                                                              for x in chunk]}))
         elif p.role == "highlights":
             continue                                     # đã nằm cạnh biểu đồ
         elif p.role == "chart":
@@ -1272,28 +1538,131 @@ def chuyen_template(plan: list[SlidePlan], template: str) -> list[SlidePlan]:
                                  texts={"slide_title": "Chi tiết", "intro_paragraph": intro}))
         elif p.role == "notes":
             # Layout timeline của momentum dựng sẵn đúng 4 thẻ (thẻ đầu, lưới 2 thẻ, thẻ mũi tên): ít ghi chú
-            # hơn thì thẻ bị lặp/tràn mép -> dùng layout thẻ đánh số như kết luận.
-            out.append(SlidePlan(layout=M_CARDS, role="notes", note=p.note, icons=p.icons,
-                                 texts={"main_heading": _ngan(t["section_heading"], 17),
-                                        "subtitle_text": t["body_paragraph"]},
-                                 lists={"cards_row": [{"card_badge_label": f"{k:02d}", "card_title": x["card_title"],
-                                                       "card_description": x["card_description"]}
-                                                      for k, x in enumerate(_the(p, "card_stack")[:3], start=1)]}))
-        else:                                            # kpi, reporting, conclusion: thẻ đánh số
-            out.append(SlidePlan(layout=M_CARDS, role=p.role, note=p.note, icons=p.icons,
-                                 texts={"main_heading": _ngan(t["large_heading"], 17),
-                                        "subtitle_text": t["supporting_paragraph"]},
-                                 lists={"cards_row": [{"card_badge_label": f"{k:02d}", "card_title": x["card_title"],
-                                                       "card_description": x["card_caption"]}
-                                                      for k, x in enumerate(_the(p, "grid_1")[:6], start=1)]}))
+            # hơn thì thẻ bị lặp/tràn mép -> dùng layout thẻ đánh số như kết luận, và tách trang nếu > 4.
+            note_chunks = _chia_nhom_can_doi(_the(p, "card_stack"), max_per_slide=4)
+            badge_no = 1
+            for c_idx, chunk in enumerate(note_chunks, 1):
+                heading = _ngan(t["section_heading"], 38)
+                if len(note_chunks) > 1:
+                    heading = f"{heading} ({c_idx}/{len(note_chunks)})"
+                cards_row = []
+                for x in chunk:
+                    cards_row.append({"card_badge_label": f"{badge_no:02d}",
+                                      "card_title": x["card_title"],
+                                      "card_description": x["card_description"]})
+                    badge_no += 1
+                out.append(SlidePlan(layout=M_CARDS, role="notes", note=p.note, icons=p.icons,
+                                     texts={"main_heading": heading,
+                                            "subtitle_text": t["body_paragraph"]},
+                                     lists={"cards_row": cards_row}))
+        else:                                            # kpi, reporting, conclusion, content: thẻ đánh số
+            raw_cards = _the(p, "grid_1")
+            chunks = _chia_nhom_can_doi(raw_cards, max_per_slide=4)
+            badge_no = 1
+            for c_idx, chunk in enumerate(chunks, 1):
+                heading = _ngan(t["large_heading"], 38)
+                if len(chunks) > 1:
+                    heading = f"{heading} ({c_idx}/{len(chunks)})"
+                cards_row = []
+                for x in chunk:
+                    cards_row.append({"card_badge_label": f"{badge_no:02d}",
+                                      "card_title": x["card_title"],
+                                      "card_description": x["card_caption"]})
+                    badge_no += 1
+                out.append(SlidePlan(layout=M_CARDS, role=p.role, note=p.note, icons=p.icons,
+                                     texts={"main_heading": heading,
+                                            "subtitle_text": t["supporting_paragraph"]},
+                                     lists={"cards_row": cards_row}))
     return out
 
 
-def theme_cho(template: str, theme: dict[str, Any]) -> dict[str, Any]:
-    """Theme gửi Presenton: giữ font/màu nền của template, thay dải màu biểu đồ bằng bảng đa sắc
-    (theme momentum gốc chỉ có các sắc xanh nên biểu đồ nhiều chuỗi trông như một màu)."""
+THEME_PRESETS: dict[str, dict[str, Any]] = {
+    "corporate": {
+        "label": "Xanh doanh nghiệp (Sáng)",
+        "dark": False,
+        "colors": {
+            "primary": "#1D4ED8",
+            "accent": "#F59E0B",
+            "background": "#F5F8FE",
+            "card": "#FFFFFF",
+            "stroke": "#DBEAFE",
+            "background_text": "#0F172A",
+            "primary_text": "#FFFFFF",
+            "muted": "#64748B",
+        },
+    },
+    "executive_dark": {
+        "label": "Tối sang trọng (Dark)",
+        "dark": True,
+        "colors": {
+            "primary": "#38BDF8",
+            "accent": "#F59E0B",
+            "background": "#0F172A",
+            "card": "#1E293B",
+            "stroke": "#334155",
+            "background_text": "#F8FAFC",
+            "primary_text": "#0F172A",
+            "muted": "#94A3B8",
+        },
+    },
+    "emerald": {
+        "label": "Xanh ngọc hiện đại (Emerald)",
+        "dark": False,
+        "colors": {
+            "primary": "#047857",
+            "accent": "#0D9488",
+            "background": "#F0FDF4",
+            "card": "#FFFFFF",
+            "stroke": "#BBF7D0",
+            "background_text": "#064E3B",
+            "primary_text": "#FFFFFF",
+            "muted": "#4B5563",
+        },
+    },
+    "burgundy": {
+        "label": "Đỏ đô trang trọng (Burgundy)",
+        "dark": False,
+        "colors": {
+            "primary": "#9F1239",
+            "accent": "#D97706",
+            "background": "#FFFBF7",
+            "card": "#FFFFFF",
+            "stroke": "#FECDD3",
+            "background_text": "#1E293B",
+            "primary_text": "#FFFFFF",
+            "muted": "#64748B",
+        },
+    },
+    "violet": {
+        "label": "Tím công nghệ (Violet)",
+        "dark": False,
+        "colors": {
+            "primary": "#6D28D9",
+            "accent": "#EC4899",
+            "background": "#F5F3FF",
+            "card": "#FFFFFF",
+            "stroke": "#DDD6FE",
+            "background_text": "#1E1B4B",
+            "primary_text": "#FFFFFF",
+            "muted": "#64748B",
+        },
+    },
+}
+
+
+def is_dark_theme(preset: str | None) -> bool:
+    return bool(preset and THEME_PRESETS.get(preset, {}).get("dark"))
+
+
+def theme_cho(template: str, theme: dict[str, Any], preset: str | None = None) -> dict[str, Any]:
+    """Theme gửi Presenton: áp dụng bảng màu preset (nếu chọn) và giữ bảng màu biểu đồ đa sắc."""
     out = copy.deepcopy(theme)
     colors = out.setdefault("colors", {})
+    if preset and preset in THEME_PRESETS:
+        p_colors = THEME_PRESETS[preset]["colors"]
+        for key in ("primary", "background", "card", "stroke", "background_text", "primary_text"):
+            if key in p_colors:
+                colors[key] = p_colors[key]
     for i, color in enumerate(PALETTE):
         colors[f"graph_{i}"] = color
     return out
