@@ -149,3 +149,43 @@ def verify_task(task_id, user, tenant, kind, *, starting=True):
     if row['Status']=='Cancelled' or (starting and row['Status']=='Completed'):
         raise IntegrationError('INVALID_REQUEST','Tác vụ BE đã kết thúc',409)
     return dict(row)
+
+
+def summary_source(doc_id):
+    """Read one current original under the BE whitelist, independent of vector indexing."""
+    from app.core.runtime import be_request, agent_config
+    from app.services.object_storage import parse_reference
+    context = be_request.get()
+    if context is None or doc_id not in context.doc_ids:
+        return None
+    with read_connection() as conn:
+        row = conn.execute(text('SELECT * FROM "AI_KnowledgeDocuments" '
+            'WHERE "Id"=:id AND "TenantId"=:tenant AND NOT "IsDeleted" '
+            'AND "LifecycleStatus"=\'Effective\' AND "ApprovalStatus" IN (\'Approved\',\'NotRequired\')'),
+            {'id':int(doc_id[4:]),'tenant':context.tenant_id}).mappings().first()
+        if row is None:
+            return None
+        doc_type = row.get('DocumentTypeCode')
+        if doc_type is None and row.get('DocumentTypeCategoryId'):
+            doc_type = conn.execute(text('SELECT "Code" FROM "AI_Categories" '
+                'WHERE "Id"=:id AND "TenantId"=:tenant AND NOT "IsDeleted"'),
+                {'id':row['DocumentTypeCategoryId'],'tenant':context.tenant_id}).scalar()
+    metadata = {
+        'partition_id':row['PartitionId'],
+        'access_level_id':row.get('AccessLevelCategoryId'),
+        'security_level_id':row.get('SecurityLevelCategoryId'),
+        'source':row['FileName'],
+        'doc_type':doc_type or row['FileName'].rsplit('.',1)[-1],
+    }
+    keys = {'partition_ids':'partition_id','access_level_ids':'access_level_id',
+        'security_level_ids':'security_level_id','sources':'source','doc_types':'doc_type'}
+    for name, values in context.filters.model_dump(exclude_none=True).items():
+        if (values or name.endswith('_ids')) and metadata[keys[name]] not in values:
+            return None
+    config = agent_config.get()
+    if config and config.allowedPartitionIds is not None and row['PartitionId'] not in config.allowedPartitionIds:
+        return None
+    bucket,key = parse_reference(row['FileUrl'])
+    return {**metadata,'storage_bucket':bucket,'storage_object_key':key,
+        'checksum_sha256':row['FileHashSha256'],'original_filename':row['FileName'],
+        'file_size_bytes':row['FileSizeBytes']}

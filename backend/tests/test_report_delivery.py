@@ -320,3 +320,23 @@ async def test_delete_json_only_output_also_revokes_result(env):
     assert (await client.delete(f'/api/tasks/{task}/output')).status_code==204
     assert (await client.get(f'/api/tasks/{task}/result')).status_code==404
     assert (await client.get(f'/api/tasks/{task}')).json()['result'] is None
+
+
+async def test_validation_failure_keeps_details_and_422_through_delivery(env):
+    from app.services.integration_errors import IntegrationError,envelope
+    cfg,context,who,client=env
+    issue={'stage':'slide_outline','issues':[{'type':'number_source_mismatch',
+        'location':'Slide 2, tiêu đề','numbers':['73'],'source_ids':['P01']}]}
+    @ai_outputs.tracked_workflow('Aggregate')
+    async def generate(request):
+        raise IntegrationError('VALIDATION_FAILED','Chưa lập được nội dung có nguồn hợp lệ',
+            422,details=issue)
+    with pytest.raises(IntegrationError) as exc:
+        await generate('test')
+    assert exc.value.status==422
+    assert envelope(exc.value,'rid')['error']['details']==issue
+    with DeliveryState().connect() as db:
+        row=dict(db.execute('SELECT * FROM jobs ORDER BY id DESC LIMIT 1').fetchone())
+    assert row['status']=='Failed' and row['error_code']=='VALIDATION_FAILED'
+    detail=(await client.get('/api/tasks/'+str(row['id']))).json()
+    assert detail['result']['validation']==issue

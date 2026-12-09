@@ -48,6 +48,10 @@ def _sse(event: str, payload: dict) -> str:
 @router.post("/qa", response_model=ChatResponse, summary="Hỏi đáp trên kho tài liệu",
              dependencies=[Depends(quyen.can_quyen("Ai.AiChatbot", "tra cứu tài liệu"))])
 async def ask(request: ChatRequest, http_request: Request) -> ChatResponse:
+    from app.services.chat_summary import dispatch
+    summary = await dispatch(request, request.conversation_id or str(uuid.uuid4()))
+    if summary is not None:
+        return summary
     state = await build_initial_state(
         question=request.question,
         conversation_id=request.conversation_id,
@@ -75,6 +79,16 @@ async def ask(request: ChatRequest, http_request: Request) -> ChatResponse:
              dependencies=[Depends(quyen.can_quyen("Ai.AiChatbot", "tra cứu tài liệu"))])
 async def ask_stream(request: ChatRequest, http_request: Request) -> StreamingResponse:
     """Phát câu trả lời theo từng mảnh; trích dẫn được gửi trước ở event `meta`."""
+    from app.services.chat_summary import dispatch
+    summary = await dispatch(request, request.conversation_id or str(uuid.uuid4()))
+    if summary is not None:
+        async def summary_events():
+            metadata = summary.model_dump(exclude={'answer'})
+            yield _sse('meta', metadata)
+            yield _sse('delta', {'text': summary.answer})
+            yield _sse('done', metadata)
+        return StreamingResponse(summary_events(), media_type='text/event-stream',
+            headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
     state = await build_initial_state(
         question=request.question,
         conversation_id=request.conversation_id,

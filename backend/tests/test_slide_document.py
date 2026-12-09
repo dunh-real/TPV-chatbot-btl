@@ -17,7 +17,7 @@ from test_uc37 import environment
 
 
 BLOCKS = [dict(id="P01", page=None, kind="paragraph", text="Hoàn thành 18/20 nhiệm vụ.")]
-OUTLINE = {"title": "Kết quả thực hiện", "slides": [{"title": "Kết quả", "items": [
+OUTLINE = {"title": "Kết quả thực hiện", "slides": [{"title": "Kết quả", "source_ids": ["P01"], "items": [
     {"text": "Hoàn thành 18/20 nhiệm vụ", "source_ids": ["P01"]}]}]}
 
 
@@ -110,8 +110,11 @@ async def test_prepare_repairs_invalid_sources(environment, monkeypatch):
     calls = []
     class LLM:
         async def chat_json(self, messages, **kwargs):
+            if "Kiểm chứng dàn ý" in messages[0]["content"]:
+                return {"issues": []}
             calls.append(len(messages))
             data = json.loads(json.dumps(OUTLINE))
+            data['slides'][0]['source_ids'] = [doc.read_source('upload:source.docx')[0]['id']]
             # Parser đặt ID theo tài liệu thật.
             data['slides'][0]['items'][0]['source_ids'] = ['unknown' if len(calls)==1 else doc.read_source('upload:source.docx')[0]['id']]
             return data
@@ -135,7 +138,10 @@ async def test_document_queue_minio_fallback_and_history(environment, monkeypatc
     class LLM:
         async def chat_json(self, messages, **kwargs):
             data = json.loads(json.dumps(OUTLINE))
+            if "Kiểm chứng dàn ý" in messages[0]["content"]:
+                return {"issues": []}
             blocks = json.loads(messages[1]['content'].split('Tài liệu:\n',1)[1])
+            data['slides'][0]['source_ids'] = [blocks[0]['id']]
             data['slides'][0]['items'][0]['source_ids'] = [blocks[0]['id']]
             return data
     class Unavailable:
@@ -200,3 +206,77 @@ async def test_document_uses_presenton_renderer(environment, monkeypatch, tmp_pa
     assert len(presenton.slides)==2
     state.update(result)
     assert (await renderer.verify_node(state))['slide_count']==2
+
+
+def test_title_cannot_borrow_number_from_item_sources():
+    outline = doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].title = 'Quy trình 5 bước'
+    outline.slides[0].source_ids = ['P01']
+    outline.slides[0].items[0].source_ids = ['P02']
+    blocks = BLOCKS + [dict(id='P02',text='Quy trình 5 bước')]
+    with pytest.raises(doc.SourceMismatch) as exc:
+        doc.validate_outline(outline,blocks)
+    assert exc.value.issue['numbers']==['5']
+    assert exc.value.issue['source_ids']==['P01']
+
+
+async def test_semantic_audit_rejects_wrong_metric_even_when_number_exists(monkeypatch):
+    class LLM:
+        async def chat_json(self,*args,**kwargs):
+            return {'issues':[{'slide_number':2,'field':'ý 1',
+                'reason':'Nguồn ghi số tiếp nhận, ý trên slide ghi số hoàn thành.'}]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(doc.SourceMismatch) as exc:
+        await doc.audit_outline(doc.Outline.model_validate(OUTLINE),BLOCKS)
+    assert exc.value.issue['type']=='unsupported_claim'
+
+
+async def test_exhausted_outline_repair_returns_structured_validation_error(environment,monkeypatch):
+    from app.services.integration_errors import IntegrationError,envelope
+    source_file()
+    blocks=doc.read_source('upload:source.docx')
+    calls=[]
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            calls.append(messages)
+            value=json.loads(json.dumps(OUTLINE))
+            value['slides'][0]['title']='Quy trình 73 bước'
+            value['slides'][0]['source_ids']=[blocks[0]['id']]
+            value['slides'][0]['items'][0]['source_ids']=[blocks[0]['id']]
+            return value
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(IntegrationError) as exc:
+        await doc.prepare('upload:source.docx','Tạo slide')
+    assert len(calls)==2
+    error=exc.value
+    assert error.status==422 and error.code=='VALIDATION_FAILED'
+    data=envelope(error,'request-test')['error']
+    assert data['details']['issues'][0]['numbers']==['73']
+    assert 'tiêu đề' in data['details']['issues'][0]['location']
+    assert str(Path(get_settings().upload_dir)) not in json.dumps(data)
+    assert 'không liên quan' in calls[1][-1]['content']
+
+
+async def test_semantic_audit_requires_explicit_result(monkeypatch):
+    class LLM:
+        async def chat_json(self,*args,**kwargs):return {'unexpected':'value'}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    with pytest.raises(ValidationError):
+        await doc.audit_outline(doc.Outline.model_validate(OUTLINE),BLOCKS)
+
+
+@pytest.mark.parametrize('citation',['[P01]', '(P01)', '[Nguồn: P01]', '(Nguồn P01)', 'Nguồn: P01'])
+def test_explicit_source_annotation_is_not_business_number(citation):
+    outline=doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].items[0].text='Hoàn thành 18/20 nhiệm vụ '+citation
+    doc.validate_outline(outline,BLOCKS)
+
+
+def test_grouped_source_annotation_checks_every_id():
+    outline=doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].items[0].text='Hoàn thành 18/20 nhiệm vụ [P01, P02]'
+    outline.slides[0].items[0].source_ids=['P01','P02']
+    doc.validate_outline(outline,BLOCKS+[dict(id='P02',text='Hoàn thành nhiệm vụ')])
+    outline.slides[0].items[0].text='Hoàn thành nhiệm vụ [P01, P999]'
+    with pytest.raises(ValueError,match='999'):
+        doc.validate_outline(outline,BLOCKS+[dict(id='P02',text='Hoàn thành nhiệm vụ')])

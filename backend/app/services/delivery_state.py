@@ -122,10 +122,13 @@ class DeliveryState:
             db.execute("UPDATE jobs SET status=?,progress=100,stage=?,result=?,updated=?,token=NULL,lease=NULL WHERE id=?",
                 ('Cancelled' if needs_input else 'Completed','needs_input' if needs_input else 'completed',dumps(result),time.time(),row['id']))
 
-    def fail(self, row, code='EXECUTION_FAILED'):
+    def fail(self, row, code='EXECUTION_FAILED', *, validation=None):
         with self.connect() as db:
-            db.execute("UPDATE jobs SET status='Failed',stage='failed',error_code=?,updated=?,token=NULL,lease=NULL "
+            changed = db.execute("UPDATE jobs SET status='Failed',stage='failed',error_code=?,updated=?,token=NULL,lease=NULL "
                 "WHERE id=? AND token=? AND status='Processing'",(code,time.time(),row['id'],row['token']))
+            if validation is not None and changed.rowcount:
+                db.execute("UPDATE jobs SET result=? WHERE id=? AND token IS NULL AND error_code=?",
+                    (dumps({'validation':validation}),row['id'],code))
 
     def recover(self):
         now=time.time()

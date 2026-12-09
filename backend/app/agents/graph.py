@@ -1366,6 +1366,20 @@ async def run_agent(
         await session_files.ghi_nho(conversation_id, file_id)
     file_id = await session_files.file_cho_yeu_cau(conversation_id, request, file_id)
 
+    from app.schemas.chat import ChatRequest
+    from app.services.chat_summary import dispatch as dispatch_summary, SUMMARY_HINT
+    summary = await dispatch_summary(ChatRequest(question=request, file_id=file_id,
+        conversation_id=conversation_id, filters={"doc_ids": list(doc_ids or [])},
+        include_trace=True), conversation_id) if SUMMARY_HINT.search(request) else None
+    if summary is not None:
+        return {"request": request, "conversation_id": conversation_id,
+            "intent": "summarize", "answer": summary.answer,
+            "citations": [c.model_dump() for c in summary.citations],
+            "session_files": await session_files.danh_sach(conversation_id),
+            "result": {"summary": summary.answer, **(summary.trace or {})},
+            "trace": summary.trace or {}, "missing_input":
+                ["Chọn một tài liệu cần tóm tắt"] if (summary.trace or {}).get("needs_input") else []}
+
     state: AgentState = {
         "request": request,
         "conversation_id": conversation_id,

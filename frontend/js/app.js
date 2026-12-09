@@ -904,7 +904,7 @@
     chat.attachments = [entry];   // backend nhận đúng một file_id mỗi lượt
     renderAttachments();
     try {
-      var res = await API.agentUpload(file, 'upload');
+      var res = await API.agentUpload(file, 'upload', false);
       entry.file_id = res.file_id;
       entry.pending = false;
       renderAttachments();

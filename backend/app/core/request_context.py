@@ -79,7 +79,8 @@ def build_context(headers, payload, path, request_id):
     if top is not None and nested is not None and set(top) != set(nested):
         raise IntegrationError("INVALID_REQUEST", "doc_ids và filters.doc_ids không khớp", 422)
     ids = nested if nested is not None else top or ()
-    if path in {"/api/chat/qa", "/api/chat/qa/stream", "/api/chat/search", "/api/documents/search"} and not ids:
+    attachment = path in {"/api/chat/qa", "/api/chat/qa/stream"} and isinstance(data.get("file_id"), str) and bool(data["file_id"].strip())
+    if path in {"/api/chat/qa", "/api/chat/qa/stream", "/api/chat/search", "/api/documents/search"} and not ids and not attachment:
         raise IntegrationError("INVALID_REQUEST", "Tra cứu kho cần danh sách doc_ids được BE cấp quyền, không rỗng", 422)
     try:
         selectors = ContextFilters.model_validate(filters)

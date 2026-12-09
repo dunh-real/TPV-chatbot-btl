@@ -39,6 +39,8 @@ class ChatHistoryMessage(BaseModel):
 
 
 class ChatRequest(BEIdentity):
+    file_id: str = Field(default="", max_length=1000,
+        description="File đính kèm từ agent/upload ingest=false, dùng khi yêu cầu tóm tắt")
     history: list[ChatHistoryMessage] | None = Field(default=None,
         description="Lịch sử BE gửi theo thứ tự cũ đến mới, không chứa câu hỏi hiện tại")
     question: str = Field(min_length=1, max_length=4000)

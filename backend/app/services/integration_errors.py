@@ -4,13 +4,14 @@ import httpx
 
 CODES = {"UNAUTHORIZED", "INVALID_REQUEST", "MODEL_UNREACHABLE", "MODEL_ERROR",
          "CONTEXT_TOO_LONG", "TIMEOUT", "OVERLOADED", "NO_CONTEXT", "INTERNAL_ERROR",
-         "TENANT_MISMATCH", "PARTITION_DENIED", "AGENT_NOT_FOUND", "CONFIG_INVALID"}
+         "TENANT_MISMATCH", "PARTITION_DENIED", "AGENT_NOT_FOUND", "CONFIG_INVALID", "VALIDATION_FAILED"}
 
 
 class IntegrationError(Exception):
-    def __init__(self, code, message, status=400):
+    def __init__(self, code, message, status=400, *, details=None):
         assert code in CODES
         self.code, self.message, self.status = code, message, status
+        self.details = details
         super().__init__(message)
 
 
@@ -38,4 +39,5 @@ def classify(exc):
 
 
 def envelope(error, rid):
-    return {"error": {"code": error.code, "message": error.message, "requestId": rid}}
+    return {"error": {"code": error.code, "message": error.message, "requestId": rid,
+                      **({"details": error.details} if error.details is not None else {})}}

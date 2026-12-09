@@ -274,6 +274,10 @@ async def perform(row,function,args,kwargs):
             state.finish(row,output,artifact)
             return output
     except BaseException as exc:
+        from app.services.integration_errors import IntegrationError
+        if isinstance(exc, IntegrationError) and exc.code == 'VALIDATION_FAILED':
+            state.fail(row, exc.code, validation=exc.details)
+            raise
         if not isinstance(exc,LeaseLost):state.fail(row,'INTERRUPTED' if isinstance(exc,asyncio.CancelledError) else 'EXECUTION_FAILED')
         if isinstance(exc,(asyncio.CancelledError,LeaseLost)):raise
         raise HTTPException(500,{'code':'EXECUTION_FAILED','task_id':row['id'],'request_id':context.request_id}) from None
