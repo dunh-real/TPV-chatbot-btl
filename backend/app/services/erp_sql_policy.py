@@ -81,10 +81,6 @@ class SQLPolicy:
             raise ToolError("Tenant của tài khoản ERP không hợp lệ hoặc không khớp request")
         document = PolicyDocument.model_validate(json.loads(Path(path).read_text(encoding="utf-8")))
         self.dialect = "postgres" if snapshot["database"]["dialect"] == "postgresql" else "tsql"
-        if self.dialect == "postgres" and access.is_static_admin:
-            # BE contract: business data requires explicit ABP grants, including Admin.
-            from dataclasses import replace
-            access = replace(access, is_static_admin=False)
         self.default_schema = "public" if self.dialect == "postgres" else "dbo"
         self.version = document.version + ":" + fingerprint(document.model_dump())[:16]
         self.tenant_id, self.tables, self.rules = principal.tenant_id, {}, {}

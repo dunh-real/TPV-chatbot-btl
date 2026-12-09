@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 
 from app.agents.graph import run_presentation_workflow
 from app.api.files import output_file_response
-from app.schemas.presentations import PresentationRequest, PresentationResponse
+from app.schemas.presentations import PresentationRequest, PresentationResponse, PresentationOptions
 
 from app.agents import quyen
 
@@ -20,6 +20,14 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/presentations", tags=["presentations"])
 
+
+
+@router.get("/options", response_model=PresentationOptions, response_model_exclude_none=True,
+            summary="Danh sách mẫu, bảng màu và font slide",
+            dependencies=[Depends(quyen.can_quyen("Ai.Slide.Create", "đọc tùy chọn tạo slide"))])
+async def options():
+    from app.services.presentation_options import catalogue
+    return catalogue()
 
 
 @router.post("/create", response_model=PresentationResponse, summary="Tạo bộ slide báo cáo",

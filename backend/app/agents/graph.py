@@ -549,12 +549,9 @@ async def run_presentation_workflow(
 ) -> dict[str, Any]:
     state: PresentationState = {"request": request, "history": history or [],
                                 "inputs": inputs or {}}
-    if template and template.strip():
-        state["slide_template"] = template.strip()
-    if theme and theme.strip():
-        state["theme"] = theme.strip()
-    if font is not None:
-        state["font"] = font.strip()
+    from app.services.presentation_options import resolve_options
+    style = resolve_options(template,theme,font)
+    state.update(slide_template=style['template'],theme=style['theme'],font=style['font'])
     if nguon == "tai_lieu":
         from datetime import date
         from app.agents.nodes.presentation_document import prepare

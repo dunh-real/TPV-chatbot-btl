@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from app.schemas.common import DeliveryMetadata
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.reports import ValidationModel
 
@@ -25,16 +25,22 @@ class PresentationRequest(BaseModel):
                          examples=["Tạo slide báo cáo nhân sự tháng 8"])
     template: str | None = Field(
         default=None, max_length=100,
-        description="Mẫu slide Presenton (vd: modern, momentum). Bỏ trống = dùng mặc định.",
+        description="Mẫu slide Presenton (vd: modern, momentum). Không gửi = dùng mặc định.",
     )
     theme: str | None = Field(
-        default=None, max_length=60,
+        default=None, max_length=100,
         description="Bảng màu/phong cách (vd: corporate, executive_dark, emerald, burgundy, violet).",
     )
     font: str | None = Field(
         default=None, max_length=100,
         description="Font chữ ép lên .pptx (vd: '' để giữ font mẫu, 'Roboto', 'Times New Roman').",
     )
+    @field_validator('template','theme','font',mode='before')
+    @classmethod
+    def supported_option(cls,value,info):
+        from app.services.presentation_options import validate_option
+        return validate_option(info.field_name,value)
+
     inputs: dict[str, str] = Field(
         default_factory=dict, description="Thông tin bổ sung: người trình bày, đơn vị..."
     )
@@ -78,3 +84,17 @@ class PresentationResponse(DeliveryMetadata):
     )
     assumptions: list[str] = Field(default_factory=list)
     error: str = ""
+
+
+class SlideOption(BaseModel):
+    id: str = Field(max_length=100, pattern=r"^[A-Za-z0-9 _.\-]*$")
+    label: str
+    description: str | None = None
+    colors: list[str] | None = None
+
+
+class PresentationOptions(BaseModel):
+    templates: list[SlideOption]
+    themes: list[SlideOption]
+    fonts: list[SlideOption]
+    defaults: dict[str,str]

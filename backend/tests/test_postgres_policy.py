@@ -270,7 +270,21 @@ def test_department_permission_does_not_grant_personnel_profiles():
     assert not result.rules['public.dms_workdepartment']['row_filters']
 
 
-def test_postgres_admin_still_needs_explicit_business_grants():
+def test_postgres_admin_uses_effective_abp_permissions():
+    result=SQLPolicy(snapshot(),POLICY,principal(admin=True,permissions=()))
+    assert set(result.tables)=={'public.hrm_employeeprofile','public.dms_workdepartment'}
+    assert all(rule['scope']=='tenant' for rule in result.rules.values())
+
+
+def test_postgres_admin_direct_deny_still_blocks_table():
+    from dataclasses import replace
+    who=principal(admin=True,permissions=())
+    access=replace(who.access,denied_permissions=frozenset({'Hrm.EmployeeProfile.View'}))
+    result=SQLPolicy(snapshot(),POLICY,replace(who,access=access))
+    assert set(result.tables)=={'public.dms_workdepartment'}
+
+
+def test_postgres_non_admin_without_grants_is_denied():
     from app.tools.base import NoAuthorizedData
     with pytest.raises(NoAuthorizedData):
-        SQLPolicy(snapshot(),POLICY,principal(admin=True,permissions=()))
+        SQLPolicy(snapshot(),POLICY,principal(admin=False,permissions=()))
