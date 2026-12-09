@@ -23,6 +23,18 @@ class PresentationRequest(BaseModel):
 
     request: str = Field(min_length=1, max_length=2000,
                          examples=["Tạo slide báo cáo nhân sự tháng 8"])
+    template: str | None = Field(
+        default=None, max_length=100,
+        description="Mẫu slide Presenton (vd: modern, momentum). Bỏ trống = dùng mặc định.",
+    )
+    theme: str | None = Field(
+        default=None, max_length=60,
+        description="Bảng màu/phong cách (vd: corporate, executive_dark, emerald, burgundy, violet).",
+    )
+    font: str | None = Field(
+        default=None, max_length=100,
+        description="Font chữ ép lên .pptx (vd: '' để giữ font mẫu, 'Roboto', 'Times New Roman').",
+    )
     inputs: dict[str, str] = Field(
         default_factory=dict, description="Thông tin bổ sung: người trình bày, đơn vị..."
     )

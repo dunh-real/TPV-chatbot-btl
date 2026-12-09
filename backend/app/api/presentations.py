@@ -31,9 +31,15 @@ async def create(request: PresentationRequest) -> PresentationResponse:
     ở đó để biết một con số lạ trên slide là do số liệu sai hay do bên kia viết
     thêm. `engine` cho biết file đến từ Presenton hay từ đường lùi tự dựng.
     """
-    kwargs = dict(inputs=request.inputs)
+    kwargs: dict[str, Any] = dict(inputs=request.inputs)
     if request.nguon == "tai_lieu":
         kwargs.update(nguon=request.nguon, file_id=request.file_id)
+    if request.template:
+        kwargs["template"] = request.template
+    if request.theme:
+        kwargs["theme"] = request.theme
+    if request.font is not None:
+        kwargs["font"] = request.font
     result = await run_presentation_workflow(request.request, **kwargs)
     if result.get("output_path") and not result.get("download_url"):
         result["download_url"] = (

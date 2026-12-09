@@ -1123,6 +1123,21 @@ def _thu_tieu_de(ui: dict[str, Any], size: float = 68.0) -> None:
             walk(e)
 
 
+def _can_giua_hang(elems: list[dict[str, Any]]) -> None:
+    """Căn giữa hàng thẻ ngang khi số thẻ ít hơn sức chứa tối đa (vd 2-3 thẻ trong layout 4 thẻ)."""
+    for e in elems:
+        if e.get("type") == "flex" and e.get("direction") == "row":
+            kids = e.get("children") or []
+            if e.get("justify_content") == "flex-start":
+                e["justify_content"] = "center"
+            if not e.get("gap") and 1 < len(kids) <= 3:
+                e["gap"] = 24.0
+        for k in e.get("children") or []:
+            _can_giua_hang([k])
+        if e.get("child"):
+            _can_giua_hang([e["child"]])
+
+
 def build_slide(p: SlidePlan, index: int, presentation_id: str, template: dict[str, Any],
                 chart_images: dict[str, str] | None = None) -> tuple[dict[str, Any], FillReport]:
     """`chart_images`: khoá bộ dữ liệu -> đường dẫn ảnh biểu đồ đã tải lên Presenton."""
@@ -1137,6 +1152,7 @@ def build_slide(p: SlidePlan, index: int, presentation_id: str, template: dict[s
     rep = FillReport(page=index + 1)
     for c in ui["components"]:
         _fill(c["elements"], p.texts, p.lists, p.icons, rep)
+        _can_giua_hang(c["elements"])
     if p.role == "chart" and p.dataset:
         url = (chart_images or {}).get(p.dataset.key)
         if not url:
@@ -1289,11 +1305,93 @@ def chuyen_template(plan: list[SlidePlan], template: str) -> list[SlidePlan]:
     return out
 
 
-def theme_cho(template: str, theme: dict[str, Any]) -> dict[str, Any]:
-    """Theme gửi Presenton: giữ font/màu nền của template, thay dải màu biểu đồ bằng bảng đa sắc
-    (theme momentum gốc chỉ có các sắc xanh nên biểu đồ nhiều chuỗi trông như một màu)."""
+THEME_PRESETS: dict[str, dict[str, Any]] = {
+    "corporate": {
+        "label": "Xanh doanh nghiệp (Sáng)",
+        "dark": False,
+        "colors": {
+            "primary": "#1D4ED8",
+            "accent": "#F59E0B",
+            "background": "#F5F8FE",
+            "card": "#FFFFFF",
+            "stroke": "#DBEAFE",
+            "background_text": "#0F172A",
+            "primary_text": "#FFFFFF",
+            "muted": "#64748B",
+        },
+    },
+    "executive_dark": {
+        "label": "Tối sang trọng (Dark)",
+        "dark": True,
+        "colors": {
+            "primary": "#38BDF8",
+            "accent": "#F59E0B",
+            "background": "#0F172A",
+            "card": "#1E293B",
+            "stroke": "#334155",
+            "background_text": "#F8FAFC",
+            "primary_text": "#0F172A",
+            "muted": "#94A3B8",
+        },
+    },
+    "emerald": {
+        "label": "Xanh ngọc hiện đại (Emerald)",
+        "dark": False,
+        "colors": {
+            "primary": "#047857",
+            "accent": "#0D9488",
+            "background": "#F0FDF4",
+            "card": "#FFFFFF",
+            "stroke": "#BBF7D0",
+            "background_text": "#064E3B",
+            "primary_text": "#FFFFFF",
+            "muted": "#4B5563",
+        },
+    },
+    "burgundy": {
+        "label": "Đỏ đô trang trọng (Burgundy)",
+        "dark": False,
+        "colors": {
+            "primary": "#9F1239",
+            "accent": "#D97706",
+            "background": "#FFFBF7",
+            "card": "#FFFFFF",
+            "stroke": "#FECDD3",
+            "background_text": "#1E293B",
+            "primary_text": "#FFFFFF",
+            "muted": "#64748B",
+        },
+    },
+    "violet": {
+        "label": "Tím công nghệ (Violet)",
+        "dark": False,
+        "colors": {
+            "primary": "#6D28D9",
+            "accent": "#EC4899",
+            "background": "#F5F3FF",
+            "card": "#FFFFFF",
+            "stroke": "#DDD6FE",
+            "background_text": "#1E1B4B",
+            "primary_text": "#FFFFFF",
+            "muted": "#64748B",
+        },
+    },
+}
+
+
+def is_dark_theme(preset: str | None) -> bool:
+    return bool(preset and THEME_PRESETS.get(preset, {}).get("dark"))
+
+
+def theme_cho(template: str, theme: dict[str, Any], preset: str | None = None) -> dict[str, Any]:
+    """Theme gửi Presenton: áp dụng bảng màu preset (nếu chọn) và giữ bảng màu biểu đồ đa sắc."""
     out = copy.deepcopy(theme)
     colors = out.setdefault("colors", {})
+    if preset and preset in THEME_PRESETS:
+        p_colors = THEME_PRESETS[preset]["colors"]
+        for key in ("primary", "background", "card", "stroke", "background_text", "primary_text"):
+            if key in p_colors:
+                colors[key] = p_colors[key]
     for i, color in enumerate(PALETTE):
         colors[f"graph_{i}"] = color
     return out

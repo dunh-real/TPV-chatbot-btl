@@ -65,9 +65,21 @@ _RC = {
 
 
 @contextmanager
-def _style() -> Iterator[None]:
+def _style(*, dark: bool = False) -> Iterator[None]:
     """Chuẩn trình bày áp trong phạm vi một hình - không đổi rcParams toàn cục của tiến trình."""
-    with sns.axes_style("whitegrid", rc=_RC), sns.plotting_context("paper", rc=_RC):
+    rc = dict(_RC)
+    if dark:
+        rc.update({
+            "text.color": "#F1F5F9",
+            "axes.labelcolor": "#F1F5F9",
+            "axes.edgecolor": "#334155",
+            "grid.color": "#334155",
+            "xtick.color": "#CBD5E1",
+            "ytick.color": "#CBD5E1",
+            "axes.facecolor": "none",
+            "figure.facecolor": "none",
+        })
+    with sns.axes_style("whitegrid", rc=rc), sns.plotting_context("paper", rc=rc):
         yield
 
 
@@ -87,10 +99,11 @@ def _finish(fig, *, transparent: bool = False) -> bytes:
     return buffer.getvalue()
 
 
-def _label_bars(axes, bars, values: Sequence[float], *, skip_zero: bool = False, fontsize: float = 8.5) -> None:
+def _label_bars(axes, bars, values: Sequence[float], *, skip_zero: bool = False,
+                fontsize: float = 8.5, color: str = TEXT_COLOR) -> None:
     """Ghi số ngay trên/cạnh cột: người đọc không phải ước lượng theo chiều cao."""
     labels = ["" if skip_zero and not v else _vn(v) for v in values]
-    axes.bar_label(bars, labels=labels, padding=3, fontsize=fontsize, color=TEXT_COLOR)
+    axes.bar_label(bars, labels=labels, padding=3, fontsize=fontsize, color=color)
 
 
 def _headroom(axes, *, horizontal: bool) -> None:
@@ -118,6 +131,7 @@ def dataset_chart(
     horizontal: bool | None = None,
     title: str = "",
     transparent: bool = False,
+    dark: bool = False,
 ) -> bytes:
     """Cột (nhóm) cho một bộ dữ liệu. Từ HORIZONTAL_FROM danh mục trở lên vẽ cột ngang để
     nhãn dài (tên phòng ban) không bị xoay hoặc ẩn bớt.
@@ -150,7 +164,9 @@ def dataset_chart(
     # tới mức chữ không đọc được thì bỏ nhãn - lưới trục vẫn còn, bảng chi tiết ngay sau có đủ số.
     bar_px = (size_px[1] if horizontal else size_px[0]) * 0.8 / len(categories) * bar * 0.92
     value_font = 0.0 if bar_px < 6 else min(8.5, max(6.5, bar_px * 0.75))
-    with _style():
+    label_color = "#F1F5F9" if dark else TEXT_COLOR
+    muted = "#94A3B8" if dark else MUTED_COLOR
+    with _style(dark=dark):
         fig, axes = plt.subplots(figsize=(width_in, height_in))
         positions = list(range(len(categories)))
         for k, (name, values) in enumerate(series):
@@ -163,7 +179,7 @@ def dataset_chart(
                 bars = axes.bar(where, values, width=bar * 0.92, color=color, label=name)
             # Nhiều chuỗi: hàng loạt nhãn "0" chen nhau che mất số thật; cột rỗng tự nói là 0.
             if value_font:
-                _label_bars(axes, bars, values, skip_zero=n > 1, fontsize=value_font)
+                _label_bars(axes, bars, values, skip_zero=n > 1, fontsize=value_font, color=label_color)
         _headroom(axes, horizontal=horizontal)
 
         value_axis = axes.xaxis if horizontal else axes.yaxis
@@ -175,12 +191,12 @@ def dataset_chart(
             axes.invert_yaxis()                      # mục lớn nhất (đầu danh sách) ở trên cùng
             axes.grid(axis="y", visible=False)
             if unit:
-                axes.set_xlabel(unit, color=MUTED_COLOR)
+                axes.set_xlabel(unit, color=muted)
         else:
             axes.set_xticks(positions, [_wrap(c, 14) for c in categories])
             axes.grid(axis="x", visible=False)
             if unit:
-                axes.set_ylabel(unit, color=MUTED_COLOR)
+                axes.set_ylabel(unit, color=muted)
         axes.set_axisbelow(True)
         sns.despine(ax=axes, left=horizontal, bottom=not horizontal)
         if title:
@@ -197,14 +213,15 @@ def dataset_chart(
                     break
                 legend.remove()
         fig.tight_layout()
-        return _finish(fig, transparent=transparent)
+        return _finish(fig, transparent=transparent or dark)
 
 
 def chart_for(ds: Dataset, size_px: tuple[float, float] = (1090.0, 460.0), *,
-              transparent: bool = False) -> bytes:
+              transparent: bool = False, dark: bool = False) -> bytes:
     """Biểu đồ của một bộ dữ liệu slide - điểm gọi chung của slide Presenton và slide tự dựng."""
     return dataset_chart(ds.categories, ds.series, unit=ds.unit, size_px=size_px,
-                         horizontal=ds.chart_type == "horizontal_bar", transparent=transparent)
+                         horizontal=ds.chart_type == "horizontal_bar",
+                         transparent=transparent or dark, dark=dark)
 
 
 # --------------------------------------------------------------------------- #

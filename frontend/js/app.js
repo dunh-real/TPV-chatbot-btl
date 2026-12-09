@@ -2007,7 +2007,14 @@
       label: source === 'tai_lieu' ? 'Đang tải tài liệu, soạn nội dung và dựng slide…' : 'Đang lấy số liệu, soạn nội dung từng slide và chờ Presenton render…',
       hint: { text: 'thường 45-90 giây — Presenton render xong mới trả về', slowAfter: 90 },
       call: async function (signal) {
-        var body = { request: request, inputs: inputs, nguon: source };
+        var body = {
+          request: request,
+          inputs: inputs,
+          nguon: source,
+          template: $('#slideTemplate').value,
+          theme: $('#slideTheme').value,
+          font: $('#slideFont').value,
+        };
         if (source === 'tai_lieu') {
           if (!selected.file_id) selected.file_id = (await API.agentUpload(selected.file, 'upload', false)).file_id;
           if (signal.aborted) throw new DOMException('Đã hủy', 'AbortError');

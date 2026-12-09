@@ -543,9 +543,18 @@ async def run_presentation_workflow(
     history: list[dict[str, str]] | None = None,
     nguon: str = "csdl",
     file_id: str = "",
+    template: str | None = None,
+    theme: str | None = None,
+    font: str | None = None,
 ) -> dict[str, Any]:
     state: PresentationState = {"request": request, "history": history or [],
                                 "inputs": inputs or {}}
+    if template and template.strip():
+        state["template"] = template.strip()
+    if theme and theme.strip():
+        state["theme"] = theme.strip()
+    if font is not None:
+        state["font"] = font.strip()
     if nguon == "tai_lieu":
         from datetime import date
         from app.agents.nodes.presentation_document import prepare
