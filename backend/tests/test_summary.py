@@ -141,3 +141,140 @@ async def test_api_permission_validation_storage_and_queue(environment,monkeypat
         old=await seed(repo,status='Failed',kind='Summarize',AgentCode='run_analysis_workflow',
                        InputJson=json.dumps({'file_id':'upload:source.docx','noi_gui':'','rule_set':''}))
     assert (await client.post(f'/api/tasks/{old}/retry')).status_code==202
+
+
+def test_batches_bound_unit_count_and_utf8_budget_without_losing_text():
+    blocks=[Block(f'P{i}','Nội dung tiếng Việt. '*25) for i in range(85)]
+    blocks.append(Block('T00','Dữ liệu dài. '*1800))
+    batches,total=node.source_batches(blocks)
+    assert total==sum(len(b.text) for b in blocks)
+    assert all(len(b)<=node.BATCH_UNITS for b in batches)
+    assert all(sum(node.estimated_tokens(i['text']) for i in b)<=node.BATCH_ESTIMATED_TOKENS for b in batches)
+    for block in blocks:
+        parts=[i for batch in batches for i in batch if i['block_id']==block.id]
+        assert ''.join(i['text'] for i in parts)==block.text
+        assert all(block.text[i['char_start']:i['char_start']+len(i['text'])]==i['text'] for i in parts)
+    assert len([i['id'] for b in batches for i in b])==len({i['id'] for b in batches for i in b})
+
+
+async def test_output_limit_retries_without_partial_json(monkeypatch):
+    from app.services.llm import LLMOutputLimitError
+    calls=[]
+    class Retry:
+        async def chat_json(self,messages,**kwargs):
+            calls.append(messages)
+            assert kwargs['thinking'] is False
+            if len(calls)==1:raise LLMOutputLimitError('limit')
+            assert 'Lần trước hết token' in messages[-1]['content']
+            assert all(m['role']!='assistant' for m in messages)
+            return {'sections':[{'text':'Nội dung [1].'}]}
+    monkeypatch.setattr(node,'get_llm',Retry)
+    result=await node.generate([{'id':1,'text':'Nội dung'}],{1:{'text':'Nội dung'}},'short','bullets','')
+    assert len(calls)==2 and result[0].text=='Nội dung [1].'
+
+
+async def test_exhausted_map_subdivides_and_preserves_source_ids(monkeypatch):
+    from app.services.llm import LLMOutputLimitError
+    seen=[]
+    async def generate(content,sources,*args):
+        seen.append(list(sources))
+        if len(content)>1:raise LLMOutputLimitError('limit')
+        from app.schemas.summaries import SummarySection
+        return [SummarySection(text=f"Nội dung [{content[0]['id']}].")]
+    monkeypatch.setattr(node,'generate',generate)
+    batch=[dict(id=i,text='Nội dung') for i in (12,25,46,101)]
+    result=await node.map_batch(batch,'short','sections','')
+    assert [s.text for s in result]==[f'Nội dung [{i}].' for i in (12,25,46,101)]
+    assert len(seen)==7
+
+
+async def test_map_subdivision_is_bounded(monkeypatch):
+    from app.services.llm import LLMOutputLimitError
+    calls=[]
+    async def limited(*args):calls.append(1);raise LLMOutputLimitError('limit')
+    monkeypatch.setattr(node,'generate',limited)
+    with pytest.raises(LLMOutputLimitError):
+        await node.map_batch([dict(id=i,text='Nguồn') for i in range(40)],'short','sections','')
+    assert len(calls)==3
+
+
+async def test_truncated_json_is_typed_output_error_not_reasoning_claim():
+    import httpx
+    from app.services.llm import LLMClient,LLMOutputLimitError
+    from app.core.config import Settings
+    async def reply(request):
+        payload=json.loads(request.content)
+        assert payload['chat_template_kwargs']['enable_thinking'] is False
+        return httpx.Response(200,json={'choices':[{'finish_reason':'length','message':{'content':'{"sections":['}}]})
+    async with httpx.AsyncClient(base_url='http://model',transport=httpx.MockTransport(reply)) as http:
+        llm=LLMClient(Settings(_env_file=None),http)
+        with pytest.raises(LLMOutputLimitError) as exc:
+            await llm.chat_json([{'role':'user','content':'test'}],thinking=False)
+        assert 'đầu ra' in str(exc.value) and 'suy luận' not in str(exc.value)
+
+
+async def test_invalid_map_citations_split_but_never_skip_verification(monkeypatch):
+    from app.schemas.summaries import SummarySection
+    seen=[]
+    async def generate(content,sources,*args):
+        seen.append(list(sources))
+        if len(content)>1:raise ValueError('Số không khớp nguồn')
+        return [SummarySection(text=f"Đúng [{content[0]['id']}].")]
+    monkeypatch.setattr(node,'generate',generate)
+    result=await node.map_batch([dict(id=i,text='Nguồn') for i in (1,2)],'short','sections','')
+    assert [r.text for r in result]==['Đúng [1].','Đúng [2].']
+    assert seen==[[1,2],[1],[2]]
+
+
+async def test_map_parallelism_is_bounded_and_reduction_keeps_order(tmp_path,monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app.schemas.summaries import SummarySection
+    path=tmp_path/'parallel.txt';path.write_text('Nguồn')
+    blocks=[Block(f'P{i}','x'*node.BATCH_CHARS) for i in range(4)]
+    async def parse(_):return {'structure':SimpleNamespace(blocks=blocks)}
+    active=0;peak=0
+    async def mapped(batch,*args):
+        nonlocal active,peak
+        active+=1;peak=max(peak,active)
+        await asyncio.sleep(0)
+        active-=1
+        return [SummarySection(text=f"Nội dung [{batch[0]['id']}].")]
+    async def reduce(content,sources,*args):
+        assert [s['text'] for s in content]==[f'Nội dung [{i}].' for i in range(1,5)]
+        return [SummarySection(text='Kết quả [1][2][3][4].')]
+    monkeypatch.setattr(node,'parse_node',parse)
+    monkeypatch.setattr(node,'map_batch',mapped)
+    monkeypatch.setattr(node,'generate',reduce)
+    result=await node.summarize(str(path),path.name,'medium','paragraphs','')
+    assert peak==2 and result['coverage']['complete'] and len(result['summary_refs'])==4
+
+
+async def test_parallel_map_preserves_typed_failure(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from app.services.llm import LLMOutputLimitError
+    path=tmp_path/'fail.txt';path.write_text('Nguồn')
+    async def parse(_):return {'structure':SimpleNamespace(blocks=[Block('P1','x'*node.BATCH_CHARS),Block('P2','y'*node.BATCH_CHARS)])}
+    async def fail(*args):raise LLMOutputLimitError('limit')
+    monkeypatch.setattr(node,'parse_node',parse);monkeypatch.setattr(node,'map_batch',fail)
+    with pytest.raises(LLMOutputLimitError):await node.summarize(str(path),path.name,'medium','paragraphs','')
+
+
+@pytest.mark.parametrize('source,claim',[
+    ('Giới hạn ≥ 1.0; ≤ 50.0; mặc định 10','Giới hạn 1-50, mặc định 10'),
+    ('Giới hạn 50','Giới hạn 50.0'),
+    ('Giới hạn 50,0','Giới hạn 50'),
+    ('Giới hạn 50.00','Giới hạn 50'),
+])
+def test_integral_decimal_strings_match_integer_summary(source,claim):
+    from app.documents.verify import collect_known_numbers,check_numbers
+    assert check_numbers(claim,collect_known_numbers(source)).ok
+
+
+def test_decimal_fix_does_not_reinterpret_thousands_or_fractional_values():
+    from app.documents.verify import collect_known_numbers,check_numbers
+    assert '50' not in collect_known_numbers('50.000')
+    assert '50' not in collect_known_numbers('50,000')
+    assert not check_numbers('Có 50 người',collect_known_numbers('Có 50.5 người')).ok
+    assert not check_numbers('Có 51 người',collect_known_numbers('Có 50.0 người')).ok
+    assert not check_numbers('Có 500 người',collect_known_numbers('Có 50.0 người')).ok

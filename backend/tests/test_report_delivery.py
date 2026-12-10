@@ -376,3 +376,35 @@ async def test_missing_draft_reason_persisted_and_polled(env,monkeypatch):
             db.execute('UPDATE jobs SET result=? WHERE id=?',(json.dumps({'missing_input':['mẫu']}),row['id']))
         old=delivery.public(DeliveryState().owned(row['id'],2,11),True)
         assert old['result']['reason_code']=='MISSING_INPUT'
+
+
+async def test_summary_token_limit_keeps_502_and_model_error_through_delivery(env,monkeypatch):
+    from app.agents.graph import run_summary_workflow
+    from app.agents.nodes import summarization
+    from app.services.llm import LLMOutputLimitError
+    from app.services.integration_errors import IntegrationError
+    cfg,context,who,client=env
+    from app.services.storage import save_upload
+    source=save_upload(b'Noi dung','source.txt')
+    async def fail(*args,**kwargs):raise LLMOutputLimitError('limit')
+    monkeypatch.setattr(summarization,'summarize',fail)
+    with pytest.raises(IntegrationError) as exc:
+        await run_summary_workflow(str(source.path),source.name)
+    assert exc.value.status==502 and exc.value.code=='MODEL_ERROR'
+    assert 'hạn mức' in exc.value.message
+    with DeliveryState().connect() as db:
+        row=dict(db.execute('SELECT * FROM jobs ORDER BY id DESC LIMIT 1').fetchone())
+    assert row['status']=='Failed' and row['error_code']=='MODEL_ERROR'
+
+
+async def test_summary_validation_keeps_422_in_be_mode(env,monkeypatch):
+    from app.agents.graph import run_summary_workflow
+    from app.agents.nodes import summarization
+    from app.services.integration_errors import IntegrationError
+    from app.services.storage import save_upload
+    source=save_upload(b'Noi dung','source.txt')
+    async def fail(*args,**kwargs):raise ValueError('sensitive internal source text')
+    monkeypatch.setattr(summarization,'summarize',fail)
+    with pytest.raises(IntegrationError) as exc:await run_summary_workflow(str(source.path),source.name)
+    assert exc.value.status==422 and exc.value.code=='VALIDATION_FAILED'
+    assert 'sensitive' not in exc.value.message

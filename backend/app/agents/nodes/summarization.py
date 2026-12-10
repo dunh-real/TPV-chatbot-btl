@@ -1,4 +1,5 @@
 """Tóm tắt toàn bộ tài liệu theo lô, giữ nguồn gốc qua bước tổng hợp."""
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -8,12 +9,19 @@ from app.agents.nodes.document import parse_node
 from app.agents.prompts import SUMMARY_SYSTEM
 from app.documents.verify import check_numbers, collect_known_numbers
 from app.schemas.summaries import SummaryContent
-from app.services.llm import get_llm
+from app.services.llm import get_llm, LLMOutputLimitError
 
 MAX_CHARS = 120000
-BATCH_CHARS = 12000
+BATCH_CHARS = 6000
+BATCH_UNITS = 40
+BATCH_ESTIMATED_TOKENS = 6000
 LENGTHS = {"short": (100, 150), "medium": (250, 350), "long": (500, 700)}
 MARKER = re.compile(r"\[(\d+)\]")
+
+
+def estimated_tokens(text):
+    # Conservative bound for Vietnamese and JSON/source labels; no tokenizer load.
+    return (len(text.encode("utf-8")) + 1) // 2 + 32
 
 
 def source_batches(blocks):
@@ -24,14 +32,22 @@ def source_batches(blocks):
     total = sum(len(b.text) for b in blocks)
     if total > MAX_CHARS:
         raise ValueError(f"Tài liệu vượt {MAX_CHARS} ký tự; hãy chọn phạm vi cần tóm tắt")
-    batches, batch, size = [], [], 0
+    batches, batch, size, tokens = [], [], 0, 0
     for block in blocks:
-        for offset in range(0, len(block.text), BATCH_CHARS):
-            text = block.text[offset:offset+BATCH_CHARS]
-            if batch and size + len(text) > BATCH_CHARS:
-                batches.append(batch); batch, size = [], 0
+        offset = 0
+        while offset < len(block.text):
+            end = min(offset + BATCH_CHARS, len(block.text))
+            while estimated_tokens(block.text[offset:end]) > BATCH_ESTIMATED_TOKENS:
+                end = offset + max(1, (end - offset) // 2)
+            text = block.text[offset:end]
+            cost = estimated_tokens(text)
+            if batch and (size + len(text) > BATCH_CHARS or
+                          len(batch) >= BATCH_UNITS or tokens + cost > BATCH_ESTIMATED_TOKENS):
+                batches.append(batch); batch, size, tokens = [], 0, 0
             batch.append(dict(text=text, block_id=block.id, page=block.page, char_start=offset))
             size += len(text)
+            tokens += cost
+            offset = end
     if batch:
         batches.append(batch)
     index = 0
@@ -46,12 +62,25 @@ async def generate(content, sources, length, structure, focus):
     # Chỉ đưa một mã trích dẫn; block_id như P19 dễ bị model nhầm với id=20.
     if content and "id" in content[0]:
         content = [{"id": item["id"], "text": item["text"]} for item in content]
-    messages = [{"role": "system", "content": SUMMARY_SYSTEM}, {"role": "user", "content":
+    messages = [{"role": "system", "content": SUMMARY_SYSTEM +
+        " Chỉ trả object sections, không lặp một mục cho mỗi nguồn. Gộp các nguồn liên quan thành ý chính. "
+        "Tổng số từ là cho TOÀN BỘ JSON, không phải từng mục. " +
+        f"Tối đa {3 if length == 'short' else 5 if length == 'medium' else 8} mục."}, {"role": "user", "content":
         f"Mục tiêu {low}-{high} từ; cấu trúc {structure}; trọng tâm: {focus or 'các ý chính toàn văn'}.\n"
         "Nguồn (hoặc bản tóm lược từng phần đã dẫn nguồn gốc):\n" + json.dumps(content, ensure_ascii=False)}]
     for attempt in range(3):
-        raw = await get_llm().chat_json(messages, temperature=0, max_tokens=4000 if length=="long" else 2500,
-                                       thinking=False)
+        try:
+            raw = await get_llm().chat_json(messages, temperature=0, max_tokens=4000 if length=="long" else 2500,
+                                           thinking=False)
+        except LLMOutputLimitError:
+            if attempt == 2:
+                raise
+            # Do not feed truncated JSON back or accept a partial answer.
+            messages = messages[:2] + [{"role":"user","content":
+                "Lần trước hết token. Viết gọn toàn bộ kết quả, tối đa 3 mục; "
+                "gộp ý liên quan, giữ trích dẫn và số liệu, chỉ xuất JSON hoàn chỉnh. "
+                "Không liệt kê mọi khối nguồn hoặc chép toàn văn."}]
+            continue
         try:
             result = SummaryContent.model_validate(raw)
             for section in result.sections:
@@ -95,6 +124,19 @@ async def generate(content, sources, length, structure, focus):
                              {"role":"user", "content":f"Sửa JSON, giữ nguyên nguồn gốc. Lỗi: {exc}"}])
 
 
+async def map_batch(batch, length, structure, focus, *, depth=0):
+    """Bounded subdivision on exhausted output, retaining every original source ID."""
+    try:
+        return await generate(batch, {i["id"]: i for i in batch}, length, structure, focus)
+    except (LLMOutputLimitError, ValueError):
+        if len(batch) < 2 or depth >= 2:
+            raise
+        middle = len(batch) // 2
+        left = await map_batch(batch[:middle], length, structure, focus, depth=depth+1)
+        right = await map_batch(batch[middle:], length, structure, focus, depth=depth+1)
+        return left + right
+
+
 async def summarize(file_path, file_name, length, structure, focus):
     if Path(file_path).stat().st_size > 20 * 1024**2:
         raise ValueError("File vượt giới hạn 20 MB")
@@ -104,11 +146,22 @@ async def summarize(file_path, file_name, length, structure, focus):
     batches, total = source_batches(state["structure"].blocks)
     sources = {i["id"]:i for batch in batches for i in batch}
     if len(batches)==1:
-        sections = await generate(batches[0],sources,length,structure,focus)
+        sections = await map_batch(batches[0],length,structure,focus)
     else:
-        mapped = []
-        for batch in batches:
-            mapped.extend(await generate(batch,{i["id"]:i for i in batch},"short","sections",focus))
+        # Two independent MAP calls at most; preserve input order and cancel all
+        # siblings on failure rather than leaving model requests running.
+        semaphore = asyncio.Semaphore(2)
+        async def run_batch(batch):
+            async with semaphore:
+                return await map_batch(batch,"short","sections",focus)
+        try:
+            async with asyncio.TaskGroup() as group:
+                jobs = [group.create_task(run_batch(batch)) for batch in batches]
+        except ExceptionGroup as exc:
+            # All children use the same summarizer. Preserve the original typed
+            # failure for the API/delivery layer after siblings have been cancelled.
+            raise exc.exceptions[0] from exc
+        mapped = [section for job in jobs for section in job.result()]
         used = {int(n) for section in mapped for n in MARKER.findall(section.text)}
         sections = await generate([s.model_dump() for s in mapped],{i:sources[i] for i in used},
                                   length,structure,focus)

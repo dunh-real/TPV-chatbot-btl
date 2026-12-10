@@ -539,6 +539,9 @@ async def test_confirmation_preserves_real_issue_and_dismisses_false_alarm(monke
             if 'Xác nhận độc lập' not in messages[0]['content']:
                 return {'issues':[dict(slide_number=2,field=f,reason='Nghi vấn')
                                   for f in ['title','items[0].text']]}
+            if json.loads(messages[1]['content']).get('focused_review'):
+                return {'verdicts':[dict(claim_id='C1',verdict='contradicted',reason='Nguồn không ghi vượt kế hoạch',
+                    unsupported_text='vượt kế hoạch',evidence_ids=[])]}
             return {'verdicts':[
                 dict(claim_id='C1',verdict='contradicted',reason='Nguồn không ghi vượt kế hoạch',
                      unsupported_text='vượt kế hoạch',evidence_ids=[]),
@@ -661,3 +664,39 @@ async def test_title_year_repairs_citation_without_removing_year(environment,mon
     doc.validate_outline(fixed,blocks)
     assert fixed.slides[0].title==outline.slides[0].title
     assert fixed.slides[0].items==outline.slides[0].items
+
+
+async def test_purpose_paraphrase_gets_focused_context_review(monkeypatch):
+    calls=[]
+    class Model:
+        async def chat_json(self,messages,**kwargs):
+            payload=json.loads(messages[1]['content']);calls.append(payload)
+            assert 'mục tiêu đã đạt' in messages[0]['content']
+            supported=payload.get('focused_review')
+            return {'verdicts':[dict(claim_id='C1',verdict='supported' if supported else 'insufficient_evidence',
+                reason='Diễn đạt mục tiêu trực tiếp' if supported else 'Cần đối chiếu mục tiêu',
+                unsupported_text='' if supported else 'để nâng cao năng lực',
+                evidence_ids=['P12:S1'] if supported else [])]}
+    monkeypatch.setattr(doc,'get_llm',Model)
+    payload=dict(claims=[dict(slide_number=5,field='items[0].text',text='Tổ chức huấn luyện để nâng cao năng lực',
+        source_ids=['P12'],slide_scope={'title':'Kế hoạch huấn luyện'})],
+        evidence={'P12':'Kế hoạch bồi dưỡng năng lực cho cán bộ.'})
+    issues=await doc.confirm_audit_candidates(payload,[doc.AuditIssue(slide_number=5,field='items[0].text',reason='Nghi vấn')])
+    assert issues==[] and len(calls)==2
+
+
+async def test_repair_removes_only_flagged_trailing_purpose_then_revalidates(monkeypatch):
+    outline=doc.Outline.model_validate(OUTLINE).model_dump()
+    outline['slides'][0]['items'][0]['text']='Tổ chức tập huấn sử dụng phần mềm để nâng cao năng lực.'
+    monkeypatch.setattr(doc,'get_llm',lambda:pytest.fail('Exact trailing adjunct needs no generative rewrite'))
+    issue=dict(type='unsupported_claim',slide_number=2,field='items[0].text',unsupported_text='để nâng cao năng lực')
+    fixed=await doc.repair_outline(outline,BLOCKS,[issue])
+    assert fixed['slides'][0]['items'][0]['text']=='Tổ chức tập huấn sử dụng phần mềm.'
+    assert fixed['slides'][0]['items'][0]['source_ids']==['P01']
+    assert outline['slides'][0]['items'][0]['text'].endswith('để nâng cao năng lực.')
+    # Repair supplies a candidate, never proof: subsequent audit can still reject it.
+    class Reject:
+        async def chat_json(self,messages,**kwargs):
+            return audit_reply(messages,[dict(slide_number=2,field='items[0].text',reason='Nguồn không có tập huấn')])
+    monkeypatch.setattr(doc,'get_llm',Reject)
+    with pytest.raises(doc.SourceMismatch):await doc.audit_outline(doc.Outline.model_validate(fixed),BLOCKS)

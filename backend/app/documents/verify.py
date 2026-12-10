@@ -81,6 +81,15 @@ def _normalize_number(raw: str) -> str:
     return raw.replace(".", "").replace(",", "").lstrip("0") or "0"
 
 
+def _number_forms(raw: str) -> set[str]:
+    # JSON/schema tables often stringify integral decimals as 50.0 or 50.00.
+    # Three zeros may be a thousands group: 50.000 must keep its existing meaning.
+    match = re.fullmatch(r"(\d+)[.,]0{1,2}", raw)
+    if match:
+        return {_normalize_number(match[1])}
+    return {_normalize_number(raw)}
+
+
 def collect_known_numbers(data: Any, known: set[str] | None = None) -> set[str]:
     """Mọi số truy được từ dữ liệu gốc, kể cả số nằm trong chuỗi ngày tháng."""
     known = known if known is not None else set()
@@ -103,7 +112,7 @@ def collect_known_numbers(data: Any, known: set[str] | None = None) -> set[str]:
             known.add(_normalize_number(str(int(data))))
     elif isinstance(data, str):
         for match in NUMBER_RE.findall(data):
-            known.add(_normalize_number(match))
+            known.update(_number_forms(match))
     return known
 
 
@@ -113,8 +122,7 @@ def check_numbers(text: str, known: set[str], section_id: str = "") -> NumberChe
 
     unverified: list[str] = []
     for raw in NUMBER_RE.findall(masked):
-        normalized = _normalize_number(raw)
-        if normalized in known:
+        if _number_forms(raw) & known:
             continue
         # Số liệu ghép từ nhiều phần (ví dụ "2026" trong "tháng 8/2026") vẫn tính là
         # hợp lệ nếu từng phần đều truy được.

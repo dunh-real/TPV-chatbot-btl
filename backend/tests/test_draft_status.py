@@ -24,3 +24,17 @@ def test_incomplete_result_always_has_reason(result):
     value=describe_result(result)
     assert value['incomplete'] and value['reason'] and value['reason_code']
     assert all(value[k]==v for k,v in result.items())
+
+
+def test_optional_content_missing_is_incomplete_even_with_empty_missing_input():
+    result=describe_result({'missing_input':[],'field_results':[
+        {'id':'content','label':'Nội dung','kind':'narrative','status':'missing'}]})
+    assert result['incomplete'] and result['reason_code']=='UNRESOLVED_FIELDS'
+    assert 'Nội dung' in result['reason']
+
+
+def test_optional_input_missing_does_not_invalidate_verified_content():
+    result=describe_result({'field_results':[
+        {'id':'signer','kind':'input','status':'missing'},
+        {'id':'content','kind':'narrative','status':'verified'}]})
+    assert not result['incomplete']

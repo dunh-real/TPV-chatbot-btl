@@ -30,6 +30,10 @@ class LLMError(RuntimeError):
     """Lỗi khi gọi LLM (mạng, HTTP, hoặc phản hồi không hợp lệ)."""
 
 
+class LLMOutputLimitError(LLMError):
+    """Model stopped at its output limit; partial JSON must never be accepted."""
+
+
 @dataclass(slots=True)
 class ToolCall:
     """Một lời gọi tool do model đề xuất."""
@@ -195,9 +199,8 @@ class LLMClient:
         # nổi lên thành "không phân tích được JSON" và người đọc log đi tìm nhầm chỗ.
         if choice.get("finish_reason") == "length" and (not content or (extra or {}).get("response_format")):
             # A truncated JSON object must not be accepted as a complete research plan.
-            raise LLMError(
-                "Model dùng hết token cho phần suy luận, chưa kịp trả lời. "
-                "Tác vụ phân loại/trích xuất nên gọi với thinking=False."
+            raise LLMOutputLimitError(
+                "Model đã hết hạn mức token đầu ra trước khi hoàn tất câu trả lời/JSON."
             )
         return content
 

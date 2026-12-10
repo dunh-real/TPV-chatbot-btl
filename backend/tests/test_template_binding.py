@@ -397,3 +397,104 @@ async def test_two_report_periods_reuse_same_mapping_and_keep_headers(sample,tmp
         assert output.paragraphs[2].text=='BÁO CÁO '+current
         assert output.paragraphs[3].text=='KỲ SO SÁNH '+previous
     assert Document(path).paragraphs[2].text=='KỲ HIỆN TẠI'
+
+
+async def test_selected_knowledge_reads_all_chunks_without_ranking(sample,monkeypatch):
+    from app.rag import vectorstore
+    _,mapping=sample
+    fields=[f for f in mapping.fields if f.kind in {'value','narrative'}]
+    scroll=AsyncMock(return_value=[dict(chunk_index=i,text=f'Đoạn {i}',section='Kết quả') for i in range(7)])
+    monkeypatch.setattr(vectorstore,'get_vector_store',lambda:SimpleNamespace(scroll_document=scroll))
+    sources,notes=await report_fields.gather('Báo cáo',fields,'kho_tri_thuc','',['sql:135'],None,[])
+    assert len(sources)==7 and all(s['field_ids']==[f.id for f in fields] for s in sources)
+    assert sources[-1]['locator']['chunk_index']==6
+    scroll.assert_awaited_once_with('sql:135')
+    assert notes
+
+
+@pytest.mark.parametrize('source',['kho_tri_thuc','tai_lieu'])
+async def test_optional_content_all_missing_never_exports(sample,tmp_path,monkeypatch,source):
+    path,mapping=sample
+    for f in mapping.fields:f.required=False
+    template=SimpleNamespace(fields={'binding':mapping.model_dump()},file_path=path,
+        ai_id=5,ai_version=1,ma_template='BC',ten_bao_cao='Báo cáo')
+    monkeypatch.setattr(report_fields,'gather',AsyncMock(return_value=([],[])))
+    render=Mock(side_effect=AssertionError('Empty content must not export'))
+    monkeypatch.setattr(binding,'render',render)
+    result=await report_fields.draft_from_mapping('Báo cáo',5,1,{},source,'f',['sql:135'],None,[],template=template)
+    assert result['incomplete'] and result['reason_code']=='NO_VERIFIED_DATA'
+    assert result['missing_input'] and result['output_path']==''
+    render.assert_not_called()
+
+
+async def test_knowledge_draft_writes_each_field_with_its_own_sources(sample,tmp_path,monkeypatch):
+    path,mapping=sample
+    template=SimpleNamespace(fields={'binding':mapping.model_dump()},file_path=path,
+        ai_id=5,ai_version=1,ma_template='BC',ten_bao_cao='Báo cáo')
+    sources=[dict(id=f.id,kind='block',text='Có 13 người.',field_ids=[f.id],locator={'doc_id':'sql:135'})
+             for f in mapping.fields if f.kind!='input']
+    monkeypatch.setattr(report_fields,'gather',AsyncMock(return_value=(sources,[])))
+    async def write(request,fields,context):
+        assert len(fields)==1 and context[0]['field_ids']==[fields[0].id]
+        f=fields[0]
+        return {'fields':[dict(id=f.id,value='Có 13 người.' if f.kind=='narrative' else '13',
+            evidence=[dict(source_id=f.id,quote='Có 13 người.')])]}
+    monkeypatch.setattr(report_fields,'write_fields',write)
+    monkeypatch.setattr(report_fields,'get_settings',lambda:SimpleNamespace(output_dir=tmp_path))
+    result=await report_fields.draft_from_mapping('Báo cáo',5,1,{'nguoi_ky':'A'},'kho_tri_thuc','',['sql:135'],None,[],template=template)
+    assert not result['incomplete'] and result['output_path']
+    assert all(f['status']=='verified' for f in result['field_results'] if f['kind']!='input')
+
+
+@pytest.mark.parametrize('value,expected',[('Giới hạn 50','verified'),('Giới hạn 500','needs_review')])
+def test_report_narrative_uses_integral_decimal_source(sample,value,expected):
+    _,mapping=sample
+    field=next(f for f in mapping.fields if f.kind=='narrative')
+    mapping=TemplateMapping(file_sha256=mapping.file_sha256,fields=[field])
+    text='Giới hạn ≤ 50.0'
+    source=dict(id='source',kind='block',text=text,locator={})
+    result=report_fields.resolve_fields(mapping,[dict(id=field.id,value=value,
+        evidence=[dict(source_id='source',quote=text)])],[source],{})
+    assert result[0]['status']==expected
+
+
+@pytest.mark.parametrize('period,month,next_month',[('2026-11','11','12'),('2026-12','12','1')])
+def test_custom_month_placeholders_resolve_before_model(sample,period,month,next_month):
+    _,mapping=sample
+    mapping.fields[1].label='Kết quả tháng {{thang_bao_cao}}'
+    mapping.fields[1].definition='Kế hoạch tháng {{thang_bao_cao_plus_1}}'
+    fixed,_=report_fields.bind_period(mapping,period,{'thang_bao_cao':month})
+    assert fixed.fields[1].label=='Kết quả tháng '+month
+    assert fixed.fields[1].definition=='Kế hoạch tháng '+next_month
+    assert '{{' in mapping.fields[1].label
+
+
+def test_unknown_placeholder_and_conflicting_month_are_rejected(sample):
+    _,mapping=sample
+    mapping.fields[1].label='Kết quả {{unknown}}'
+    with pytest.raises(IntegrationError,match='biến chưa có giá trị'):
+        report_fields.bind_period(mapping,'2026-11',{})
+    with pytest.raises(IntegrationError,match='không khớp'):
+        report_fields.bind_period(mapping,'2026-11',{'thang_bao_cao':'12'})
+
+
+async def test_quote_ids_use_original_text_not_model_retyping(sample,monkeypatch):
+    _,mapping=sample
+    class Model:
+        async def chat_json(self,messages,**kwargs):
+            return {'fields':[{'id':'nhan_xet','value':'Có 13 người.',
+                'evidence':[{'evidence_id':'Q1'}]}]}
+    monkeypatch.setattr(report_fields,'get_llm',Model)
+    source=dict(id='p',kind='block',text='Có 13 người.',locator={})
+    raw=await report_fields.write_fields('Báo cáo',[mapping.fields[2]],[source])
+    assert raw['fields'][0]['evidence']==[{'source_id':'p','quote':'Có 13 người.'}]
+    assert report_fields.resolve_fields(mapping,raw['fields'],[source],{})[2]['status']=='verified'
+
+
+async def test_full_source_over_budget_is_not_silently_truncated(sample,monkeypatch):
+    from app.rag import vectorstore
+    scroll=AsyncMock(return_value=[dict(chunk_index=0,text='x'*60001)])
+    monkeypatch.setattr(vectorstore,'get_vector_store',lambda:SimpleNamespace(scroll_document=scroll))
+    with pytest.raises(IntegrationError) as exc:
+        await report_fields.gather('Báo cáo',sample[1].fields,'kho_tri_thuc','',['sql:135'],None,[])
+    assert exc.value.status==413

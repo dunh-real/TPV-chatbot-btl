@@ -234,7 +234,19 @@ async def run_summary_workflow(file_path: str, file_name: str = "", length: str 
     from app.services.llm import LLMError
     try:
         return await summarize(file_path, file_name, length, structure, focus)
-    except (ValueError, OSError, LLMError) as exc:
+    except LLMError as exc:
+        from app.services.integration_errors import IntegrationError
+        from app.services.llm import LLMOutputLimitError
+        message = ("Model chưa hoàn tất bản tóm tắt trong hạn mức đầu ra; hãy thử lại hoặc chọn phạm vi nhỏ hơn"
+                   if isinstance(exc, LLMOutputLimitError) else "Model chưa tạo được bản tóm tắt hợp lệ; hãy thử lại")
+        raise IntegrationError("MODEL_ERROR", message, 502) from exc
+    except (ValueError, OSError) as exc:
+        from app.core.config import get_settings
+        if get_settings().knowledge_sync_enabled:
+            from app.services.integration_errors import IntegrationError
+            raise IntegrationError("VALIDATION_FAILED",
+                "Chưa tạo được bản tóm tắt có nguồn hợp lệ; hãy kiểm tra tài liệu hoặc chọn phạm vi nhỏ hơn", 422,
+                details={"stage":"summarize"}) from exc
         return dict(error=str(exc),summary="",sections=[],summary_refs=[],all_refs=[],
                     length=length,structure=structure,word_count=0,coverage={"complete":False},warnings=[])
 
