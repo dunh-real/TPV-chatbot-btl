@@ -55,7 +55,7 @@ async def analyze_template(request: TemplateAnalyzeRequest):
 @router.post("/templates/confirm", dependencies=[Depends(quyen.can_quyen("Ai.ReportDrafting", "xác nhận mẫu"))])
 async def confirm_template(request: TemplateConfirmRequest):
     from app.services.template_analyzer import confirm
-    return await confirm(request.file_id, request.mapping, store_file=True)
+    return await confirm(request.file_id, request.mapping)
 
 
 @router.post("/templates/preview", response_model=DraftResponse,

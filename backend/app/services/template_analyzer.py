@@ -70,7 +70,7 @@ async def analyze(file_id):
     return dict(file_sha256=checksum,regions=rows,mapping=mapping.model_dump() if mapping else None,questions=questions)
 
 
-async def confirm(file_id,mapping, *, store_file=False):
+async def confirm(file_id,mapping):
     _,mapping=await anyio.to_thread.run_sync(lambda:template_binding.validate(template_path(file_id),mapping))
     unresolved=[f.label for f in mapping.fields if f.kind!='input' and not f.definition.strip()]
     if unresolved:
@@ -82,11 +82,4 @@ async def confirm(file_id,mapping, *, store_file=False):
             field.required = False
     result = {'structure_json': {'binding':mapping.model_dump()},'fields_json':{},
               'file_sha256':mapping.file_sha256,'validated':True}
-    if store_file:
-        from app.services.object_storage import ObjectStorage
-        path = template_path(file_id)
-        stored = await anyio.to_thread.run_sync(lambda: ObjectStorage().upload(path, path.name))
-        if stored['checksum_sha256'] != mapping.file_sha256:
-            raise IntegrationError('INVALID_REQUEST', 'File mẫu đã đổi trong khi xác nhận; hãy tải lại', 409)
-        result['file_url'] = f"minio://{stored['storage_bucket']}/{stored['storage_object_key']}"
     return result

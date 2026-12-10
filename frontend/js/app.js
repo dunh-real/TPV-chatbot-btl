@@ -2042,6 +2042,9 @@
     }
     existing.innerHTML = '<div class="card-head"><h3>Collection</h3></div><div class="skeleton" style="width:60%"></div>';
     try {
+      var policy = await API.uploadPolicy();
+      $('#corpusUpload').disabled = !policy.legacy_multipart_upload;
+      $('#corpusUpload').title = policy.legacy_multipart_upload ? '' : 'Nạp tài liệu qua BE; kho pháp luật cố định chỉ đọc';
       var s = await API.stats();
       existing.innerHTML = '<div class="card-head"><h3>Collection</h3><span class="pill accent">' + esc(s.collection) + '</span></div>' +
         '<div class="stat-grid"><div class="stat"><div class="stat-label">Số point</div><div class="stat-value">' + fmtNum(s.points) + '</div></div></div>' +
@@ -2050,6 +2053,10 @@
     } catch (e) {
       existing.innerHTML = '<div class="card-head"><h3>Collection</h3><span class="pill err">lỗi</span></div>' +
         '<div class="muted sm">' + esc(errText(e)) + '</div>';
+    }
+    if (policy && !policy.legacy_multipart_upload) {
+      existing.appendChild(el('div', { class: 'card-sub' },
+        'Kho tài liệu do BE quản lý: upload và lập chỉ mục qua BE. Kho pháp luật cố định chỉ đọc; không dùng nút nạp file cũ.'));
     }
     loadDocList();
   }
@@ -2957,7 +2964,7 @@
     markDropzone('#mmDrop', file);
     $('#mmRun').disabled = false;
     $('#mmResult').innerHTML = '<div class="result-empty">Đã chọn <b>' + esc(file.name) +
-      '</b>. Bấm <b>Dựng sơ đồ tư duy</b> để nạp vào kho rồi dựng cây.</div>';
+      '</b>. Nạp file trực tiếp chỉ dùng ở chế độ legacy. Với kho BE, tải lên BE và chọn tài liệu đã được lập chỉ mục.</div>';
   });
 
   $('#mmRun').addEventListener('click', async function () {

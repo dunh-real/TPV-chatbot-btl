@@ -582,3 +582,82 @@ async def test_bad_confirmation_returns_502_without_repairing_document(environme
     with pytest.raises(IntegrationError) as exc:await doc.prepare('upload:source.docx','Tạo slide')
     assert exc.value.status==502 and exc.value.code=='MODEL_ERROR'
     assert not any('Sửa cục bộ' in c for c in calls)
+
+
+async def test_literal_identifier_false_alarm_gets_anchored_recheck(monkeypatch):
+    outline=doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].items[0].text='Quyết định số 08/QĐ-BTL'
+    blocks=[dict(id='P01',text='Số: 08/QĐ-BTL. Ngày ban hành 25 tháng 11 năm 2026.')]
+    calls=[]
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            payload=json.loads(messages[1]['content']);calls.append(payload)
+            if 'Xác nhận độc lập' not in messages[0]['content']:
+                return {'issues':[dict(slide_number=2,field='items[0].text',reason='Không có số hiệu')]}
+            assert payload['literal_anchors']['C1']==[
+                dict(evidence_id='P01:S1',identifier='08/QĐ-BTL')]
+            supported=payload['recheck_literal_evidence']
+            return {'verdicts':[dict(claim_id='C1',verdict='supported' if supported else 'insufficient_evidence',
+                reason='Đã đối chiếu' if supported else 'Không có số hiệu',
+                unsupported_text='' if supported else 'Quyết định số 08/QĐ-BTL',
+                evidence_ids=['P01:S1'] if supported else [])]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    await doc.audit_outline(outline,blocks)
+    assert len(calls)==3
+
+
+async def test_literal_identifier_does_not_approve_unsupported_status(monkeypatch):
+    payload=dict(claims=[dict(slide_number=2,field='items[0].text',
+        text='Đã hoàn thành Quyết định số 08/QĐ-BTL',source_ids=['T00'])],
+        evidence={'T00':'Số: 08/QĐ-BTL. Chưa hoàn thành.'})
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            return {'verdicts':[dict(claim_id='C1',verdict='contradicted',reason='Chưa hoàn thành',
+                unsupported_text='Đã hoàn thành Quyết định số 08/QĐ-BTL',evidence_ids=['T00:S2'])]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    failures=await doc.confirm_audit_candidates(payload,[doc.AuditIssue(
+        slide_number=2,field='items[0].text',reason='Sai trạng thái')])
+    assert len(failures)==1 and failures[0]['verdict']=='contradicted'
+
+
+def test_item_and_table_audit_include_slide_context():
+    outline=doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].title='Phương hướng 2027'
+    claims=doc.audit_claims(outline,BLOCKS)['claims']
+    assert claims[2]['slide_scope']['title']=='Phương hướng 2027'
+    outline.slides[0].items=[]
+    outline.slides[0].columns=['Nhiệm vụ'];outline.slides[0].rows=[['Khắc phục']]
+    assert doc.audit_claims(outline,BLOCKS)['claims'][2]['slide_scope']['rows']==[['Khắc phục']]
+
+
+def test_public_validation_does_not_expose_model_reason():
+    from app.services.integration_errors import IntegrationError
+    with pytest.raises(IntegrationError) as exc:
+        doc.validation_failed([dict(type='unsupported_claim',slide_number=6,field='items[2].text',
+            reason='Nguồn 明确指出 chưa hoàn thành',verdict='contradicted',
+            unsupported_text='xử lý dứt điểm')])
+    assert exc.value.status==422
+    assert '明确指出' not in str(exc.value)+json.dumps(exc.value.details,ensure_ascii=False)
+    assert 'mâu thuẫn' in exc.value.message
+    assert exc.value.details['issues'][0]['unsupported_text']=='xử lý dứt điểm'
+
+
+async def test_title_year_repairs_citation_without_removing_year(environment,monkeypatch):
+    blocks=[dict(id='P12',kind='paragraph',text='Phương hướng năm 2027'),
+            dict(id='P14',kind='paragraph',text='Bổ sung nhân lực an toàn thông tin.')]
+    outline=doc.Outline.model_validate(OUTLINE)
+    outline.slides[0].title='Phương hướng 2027: Bổ sung nhân lực'
+    outline.slides[0].source_ids=['P14']
+    outline.slides[0].items[0].text='Bổ sung nhân lực an toàn thông tin'
+    outline.slides[0].items[0].source_ids=['P14']
+    with pytest.raises(doc.SourceMismatch) as exc:doc.validate_outline(outline,blocks)
+    assert exc.value.issue['numbers']==['2027']
+    class LLM:
+        async def chat_json(self,messages,**kwargs):
+            assert 'Không chỉ xóa năm' in messages[0]['content']
+            return {'changes':[dict(slide_number=2,field='source_ids',value=['P12','P14'])]}
+    monkeypatch.setattr(doc,'get_llm',LLM)
+    fixed=doc.Outline.model_validate(await doc.repair_outline(outline.model_dump(),blocks,exc.value.issues))
+    doc.validate_outline(fixed,blocks)
+    assert fixed.slides[0].title==outline.slides[0].title
+    assert fixed.slides[0].items==outline.slides[0].items

@@ -265,6 +265,20 @@ async def knowledge_job(job_id: str):
     return KnowledgeState().job(job_id, context.tenant_id, context.user_id)
 
 
+@router.get("/upload-policy", summary="Cách tiếp nhận tài liệu theo chế độ triển khai")
+async def upload_policy():
+    cfg = get_settings()
+    return {
+        "mode": "be" if cfg.knowledge_sync_enabled else "legacy",
+        "legacy_multipart_upload": not cfg.knowledge_sync_enabled,
+        "knowledge_upload": "be_json_event" if cfg.knowledge_sync_enabled else "multipart",
+        "temporary_upload": "/api/agent/upload",
+        "temporary_ingest": False,
+        "shared_legal_read_only": True,
+        "shared_legal_enabled": cfg.shared_legal_search_enabled,
+    }
+
+
 @router.post("/upload", summary="Nạp tài liệu: JSON MinIO BE hoặc multipart di sản",
              responses={202: {"model": KnowledgeJob, "description": "Sự kiện đã được lưu bền vững"}},
              openapi_extra={"requestBody": {"required": True, "content": {

@@ -209,7 +209,12 @@
     newConversation: function () { return postJSON('/api/chat/conversations', {}); },
 
     // tài liệu / workflow 2
-    corpusUpload: function (file, docType) {
+    uploadPolicy: function () { return request('/api/documents/upload-policy'); },
+    corpusUpload: async function (file, docType) {
+      var policy = await request('/api/documents/upload-policy');
+      if (!policy.legacy_multipart_upload) {
+        throw new ApiError('Kho tài liệu do BE quản lý. Hãy tải file lên BE và chờ lập chỉ mục, rồi chọn tài liệu được cấp quyền. Kho pháp luật là nguồn cố định, không nạp file từ giao diện này.', 415, '');
+      }
       var fd = new FormData();
       fd.append('file', file);
       fd.append('doc_type', docType || '');

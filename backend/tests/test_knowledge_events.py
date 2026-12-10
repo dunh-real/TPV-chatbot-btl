@@ -80,3 +80,25 @@ async def test_health_uses_postgres_boundary_in_knowledge_mode(client,monkeypatc
     monkeypatch.setattr(main,'get_llm',lambda:SimpleNamespace(health=AsyncMock(return_value=True)))
     result=await main.health()
     assert result.database is True and result.details['business_database'] is True
+
+
+async def test_upload_policy_matches_be_mode_without_storage_access(client,monkeypatch):
+    from app.services import object_storage
+    def forbidden(*args,**kwargs):raise AssertionError('Policy must not open MinIO')
+    monkeypatch.setattr(object_storage,'ObjectStorage',forbidden)
+    response=await client.get('/api/documents/upload-policy')
+    assert response.status_code==200
+    assert response.json()==dict(mode='be',legacy_multipart_upload=False,
+        knowledge_upload='be_json_event',temporary_upload='/api/agent/upload',
+        temporary_ingest=False,shared_legal_read_only=True,shared_legal_enabled=False)
+
+
+async def test_upload_policy_preserves_legacy_mode(client):
+    cfg=runtime.runtime_settings.get()
+    cfg.knowledge_sync_enabled=False
+    try:
+        from app.api.documents import upload_policy
+        policy=await upload_policy()
+        assert policy['legacy_multipart_upload'] is True
+        assert policy['knowledge_upload']=='multipart'
+    finally:cfg.knowledge_sync_enabled=True

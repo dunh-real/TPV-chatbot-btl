@@ -331,16 +331,19 @@ def test_reusable_period_mapping_does_not_mutate_saved_template(sample,period,pr
         report_fields.bind_period(mapping,'')
 
 
-async def test_confirmation_returns_durable_file_without_db_write(sample,monkeypatch):
+async def test_confirmation_validates_without_upload_or_db_write(sample,monkeypatch):
     from app.services import object_storage
     path,mapping=sample
     monkeypatch.setattr(template_analyzer,'template_path',lambda _:path)
     upload=Mock(return_value=dict(checksum_sha256=mapping.file_sha256,storage_bucket='btl-ai',storage_object_key='uploads/template.docx'))
     monkeypatch.setattr(object_storage,'ObjectStorage',lambda:SimpleNamespace(upload=upload))
-    result=await template_analyzer.confirm('f',mapping,store_file=True)
-    assert result['file_url']=='minio://btl-ai/uploads/template.docx'
+    from app.api.reports import confirm_template
+    from app.schemas.templates import TemplateConfirmRequest
+    result=await confirm_template(TemplateConfirmRequest(file_id='f',mapping=mapping))
+    assert 'file_url' not in result
+    assert result['validated'] is True
     assert result['structure_json']['binding']['file_sha256']==mapping.file_sha256
-    upload.assert_called_once_with(path,path.name)
+    upload.assert_not_called()
 
 
 async def test_saved_template_uses_runtime_content_and_period(sample,tmp_path,monkeypatch):
