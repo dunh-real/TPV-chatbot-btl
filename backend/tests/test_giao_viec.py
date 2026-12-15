@@ -180,3 +180,13 @@ async def test_endpoint_tu_choi_khi_khong_co_nhiem_vu(authorized_account):
     res = await _post("/api/documents/giao-viec", json={"loai": "cong_van", "tasks": []})
 
     assert res.status_code == 422
+
+
+def test_export_strips_citations_and_normalizes_decision_subject(tmp_path):
+    meta=MetaGiaoViec(trich_yeu='Giao nhiệm vụ trọng tâm tháng tới')
+    task={**TASKS[0],'task':'Rà soát nhân sự [2][3][14].'}
+    out=tmp_path/'decision.docx';build_giao_viec('quyet_dinh',meta,[task],out)
+    doc=_doc(out);text='\n'.join(p.text for p in doc.paragraphs)
+    assert 'Về việc giao nhiệm vụ trọng tâm tháng tới' in text
+    assert 'giao nhiệm vụ Giao nhiệm vụ' not in text
+    assert '[2]' not in doc.tables[0].cell(1,2).text

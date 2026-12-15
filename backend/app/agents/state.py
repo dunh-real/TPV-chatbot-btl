@@ -89,6 +89,8 @@ class DocumentState(TypedDict, total=False):
     all_refs: list[dict[str, Any]]          # toàn bộ nguồn, dãy số dùng chung
     deadline: str | None
     tasks: list[dict[str, Any]]
+    task_extraction_complete: bool
+    task_warnings: list[str]
 
     # --- đầu ra ---
     result: dict[str, Any]

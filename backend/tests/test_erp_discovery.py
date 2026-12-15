@@ -277,3 +277,13 @@ def test_production_discovery_releases_connection_while_waiting_for_model(databa
             return super().create(**kwargs)
     result=run_discovery('Đếm hồ sơ',principal=identity(),client=CheckedModel(response('SELECT COUNT(*) AS total FROM dbo.Hrm_EmployeeProfile')),store=store)
     assert result.rows==[[2]] and opened==0
+
+
+async def test_query_erp_empty_result_is_opt_in_for_research(monkeypatch):
+    from app.services import erp_discovery
+    from app.services.integration_errors import IntegrationError
+    result=NS(row_count=0)
+    monkeypatch.setattr(erp_discovery,'run_discovery',lambda *a,**kw:result)
+    assert await erp_discovery.query_erp('Nhân sự',allow_empty=True) is result
+    with pytest.raises(IntegrationError) as exc:await erp_discovery.query_erp('Nhân sự')
+    assert exc.value.code=='NO_CONTEXT' and exc.value.status==422

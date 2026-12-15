@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Annotated
 
 from app.core.request_context import BEIdentity
 
@@ -154,6 +154,8 @@ class AggregateRequest(BEIdentity):
         description='auto = AI chọn nguồn được phép; các giá trị khác giới hạn đúng nguồn đã chọn')
     doc_ids: list[str] = Field(default_factory=list, description="Whitelist tài liệu BE cấp, dạng sql:{Id}")
     file_id: str = Field(default="", description="Tệp đính kèm từ /api/agent/upload, ingest=false")
+    file_ids: list[Annotated[str, Field(min_length=1, max_length=1000)]] = Field(default_factory=list, max_length=10,
+        description="Các tệp đính kèm từ agent/upload; đọc đủ tất cả tệp đã chọn")
     history: list[dict[str, str]] = Field(default_factory=list)
     request: str = Field(min_length=1, max_length=2000,
                          examples=["Tổng hợp báo cáo nhân sự và trang thiết bị tháng 8"])
@@ -189,6 +191,9 @@ class AggregateSection(BaseModel):
 
 
 class AggregateResponse(DeliveryMetadata):
+    incomplete: bool = False
+    reason: str = ""
+    reason_code: str = ""
     final_answer: str = ""
     refs: list[dict[str, Any]] = Field(default_factory=list)
     coverage: list[dict[str, Any]] = Field(default_factory=list)

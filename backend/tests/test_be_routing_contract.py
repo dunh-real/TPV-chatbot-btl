@@ -33,8 +33,10 @@ async def test_be_owns_history(endpoint):
 @pytest.mark.asyncio
 async def test_result_returned_without_legacy_writes(monkeypatch):
     monkeypatch.setattr(api.db, 'catalogs', AsyncMock(return_value=([], [])))
+    monkeypatch.setattr(api.db, 'document_types', AsyncMock(return_value=[{'code':'CONG-VAN','name':'Công văn'}]))
     monkeypatch.setattr(api.service, 'suggest', AsyncMock(return_value={}))
     monkeypatch.setattr(api.service, 'response', lambda *a, **kw: {'Status':'AI_SUGGESTED'})
     result = await api.run(RoutingRequest(), 'text', '', 123)
     assert result['ai_task_id'] == 123
     assert result['RoutingId'] == ''
+    assert api.service.suggest.call_args.kwargs['document_types']==[{'code':'CONG-VAN','name':'Công văn'}]

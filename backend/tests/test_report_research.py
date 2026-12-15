@@ -178,6 +178,11 @@ async def setup_db(env,monkeypatch,rows=None,truncated=False):
         conditions=['TenantId = :__erp_tenant'])
     fetch=AsyncMock(return_value=result)
     monkeypatch.setattr('app.services.erp_discovery.query_erp',fetch)
+    async def labels(data,*args):
+        for col in data['columns']:
+            col['role']='nhom' if col['data_type']=='text' else 'so'
+        return data
+    monkeypatch.setattr('app.documents.nhan_cot.gan_nhan_cot',labels)
     return user,fetch
 
 
@@ -528,3 +533,276 @@ async def test_mixed_report_does_not_send_attachment_asset_request_to_sql_guard(
     op=SourceRequest(source='database',question='Số cán bộ hiện tại',purpose='Nhân sự')
     await research.gather_database(r,op)
     assert fetch.call_args.args==('Số cán bộ hiện tại',)
+
+
+async def test_empty_followup_preserves_first_query_and_does_not_invent_zero(env,monkeypatch):
+    from app.schemas.report_research import SourceRequest
+    from app.core.context import Principal,use_principal
+    user,fetch=await setup_db(env,monkeypatch)
+    first=fetch.return_value
+    empty=first.model_copy(update={'query_id':'empty-followup','rows':[],'row_count':0})
+    fetch.side_effect=[first,empty]
+    r=research.Research('Nhân sự tháng này',[],'',{})
+    operations=[SourceRequest(source='database',question='Quân số hiện tại',purpose='Quân số'),
+        SourceRequest(source='database',question='Biến động trong tháng',purpose='Biến động',required=False)]
+    with use_principal(Principal(2,'11',access=user)):
+        await research.gather(r,operations,['database'])
+    assert len(r.queries)==2 and r.queries[0]['row_count']==1 and r.queries[1]['row_count']==0
+    assert len(r.facts)==1 and next(iter(r.facts.values()))['value']=='20'
+    assert r.coverage[-1]['status']=='empty' and not r.required_errors
+    assert all(c.kwargs['allow_empty'] for c in fetch.await_args_list)
+    assert any('không tự diễn giải thành số không' in w for w in r.warnings)
+
+
+@pytest.mark.parametrize('code,status',[('PERMISSION_DENIED',403),('MODEL_ERROR',502),('TIMEOUT',504)])
+async def test_optional_followup_never_downgrades_permission_or_dependency_errors(env,monkeypatch,code,status):
+    from app.schemas.report_research import SourceRequest
+    from app.services.integration_errors import IntegrationError
+    user,fetch=await setup_db(env,monkeypatch)
+    r=research.Research('Nhân sự',[],'',{})
+    r.add('database','Có dữ liệu đã được phép',{'query_id':'first'},True)
+    fetch.side_effect=IntegrationError(code,'Lỗi nguồn',status)
+    with pytest.raises(IntegrationError) as exc:
+        await research.gather(r,[SourceRequest(source='database',question='Bổ sung',purpose='Bổ sung',required=False)],['database'])
+    assert exc.value.code==code and len(r.evidence)==1
+
+
+async def test_optional_no_matching_discovery_keeps_existing_evidence(env,monkeypatch):
+    from app.schemas.report_research import SourceRequest
+    from app.services.integration_errors import IntegrationError
+    _,fetch=await setup_db(env,monkeypatch)
+    r=research.Research('Nhân sự',[],'',{})
+    r.add('database','Có dữ liệu đã được phép',{'query_id':'first'},True)
+    fetch.side_effect=IntegrationError('NO_CONTEXT','Không có dữ liệu phù hợp',422)
+    await research.gather(r,[SourceRequest(source='database',question='Bổ sung',purpose='Bổ sung',required=False)],['database'])
+    assert len(r.evidence)==1 and not r.required_errors
+    assert r.coverage[-1]['status']=='no_data' and r.warnings
+
+
+def test_needs_input_preserves_safe_query_provenance_and_explicit_state():
+    from app.schemas.reports import AggregateResponse
+    r=research.Research('Nhân sự',[],'',{})
+    r.queries=[{'query_id':'q1','source_tables':['public.Dms_Employee'],'source_columns':['count'],
+        'conditions':['tenant scoped'],'row_count':1,'rows':[[20]],'truncated':False}]
+    result=research.needs_input('Nhân sự',['Cần làm rõ phạm vi'],research=r)
+    public=AggregateResponse(**result)
+    assert public.incomplete and public.reason_code=='MISSING_INPUT'
+    assert public.final_answer and public.data['queries'][0]['query_id']=='q1'
+    assert 'rows' not in public.data['queries'][0]
+    assert r.queries[0]['rows']==[[20]]
+    assert not public.download_url and not public.output_path
+
+
+async def test_file_mode_reads_both_files_before_planner_clarification(file_env,monkeypatch):
+    env,first=file_env
+    cfg,context,who,_=env
+    second=Path(cfg.upload_dir)/'second.txt';second.write_text('Đơn vị A, tháng 12/2026. Kết quả: 25 người.')
+    from app.services.storage import register_upload,FileRef
+    register_upload(FileRef('upload:second.txt',second,'upload'))
+    r=research.Research('So sánh hai kỳ',[],'upload:report.txt',{})
+    r.source_mode='tai_lieu';r.file_ids=['upload:second.txt']
+    await research.load_attachment(r)
+    monkeypatch.setattr(research,'ask',AsyncMock(side_effect=AssertionError('No preview-only clarification')))
+    p=await research.plan(r,['file'])
+    await research.gather(r,p.requests,['file'])
+    assert len(r.coverage)==2 and all(c['complete'] for c in r.coverage)
+    assert {e.locator['file_id'] for e in r.evidence}=={'upload:report.txt','upload:second.txt'}
+    assert any('25 người' in e.text for e in r.evidence)
+
+
+def test_numeric_subgroups_do_not_create_conflicts(env):
+    r=research.Research('Thống kê',[],'',{})
+    r.facts={
+        'f1':dict(label='Số cán bộ',unit='người',entity='Phòng A; Đại học',period='hiện tại',value='6'),
+        'f2':dict(label='Số cán bộ',unit='người',entity='Phòng A; Thạc sĩ',period='hiện tại',value='2')}
+    assert research.reconcile(r)==[]
+
+
+def test_document_does_not_contain_technical_query_provenance(env):
+    from app.schemas.report_research import EvidenceReview
+    r=research.Research('Nhân sự',[],'',{})
+    r.add('database','{"so_luong":20}',{'query_id':'private-query-id','row_index':0},True)
+    r.queries=[dict(query_id='private-query-id',question='Nhân sự',columns=[dict(name='so_luong',label='Số cán bộ',unit='người',data_type='int')],rows=[[20]],row_count=1,truncated=False,schema_version='s',policy_version='p',source_tables=['public.PrivateTable'],conditions=['TenantId = secret'],warnings=['SQL đã kiểm tra quyền'])]
+    d=ResearchDraft.model_validate(dict(title='Báo cáo',sections=[dict(title='Kết quả',claims=[dict(text='Dữ liệu nhân sự',evidence_ids=['s1'])])]))
+    sections,refs,_=research.render_sections(d,r,{},[],EvidenceReview(supported=True,sufficient=True),{'s1'})
+    import json
+    content=json.dumps(sections,ensure_ascii=False)
+    assert 'private-query-id' not in content and 'public.PrivateTable' not in content and 'secret' not in content
+    assert 'SQL' not in content
+    assert any(x.get('query_id')=='private-query-id' for x in refs)
+
+
+def test_explicit_fraction_binds_numerator_not_invented_denominator_label():
+    c=ExtractedFact(evidence_id='s1',label='hoàn thành',value='44',raw_value='44',unit='nhiệm vụ',
+        entity='Đơn vị A',period='tháng 10/2026',quote='Đơn vị A, tháng 10/2026 đã hoàn thành 44/49 nhiệm vụ.')
+    assert research.source_fact_bound(c)
+    assert not research.source_fact_bound(c.model_copy(update={'raw_value':'49','value':'49','label':'tổng số'}))
+    assert research.normalized_number('89,8')==Decimal('89.8')
+    with pytest.raises(ValueError):research.normalized_number('1,234')
+
+
+async def test_invalid_extracted_fact_is_repaired_without_discarding_valid_fact(file_env,monkeypatch):
+    env,_=file_env
+    r=research.Research('Báo cáo',[],'',{})
+    r.add('file',TEXT,{'file_id':'upload:report.txt'},True)
+    good=extraction()['facts'][0]
+    wrong={**good,'entity':'Không có trong nguồn'}
+    calls=model(monkeypatch,{'Extraction':[{'facts':[good,wrong]},{'facts':[good]}]})
+    await research.extract(r,'tháng 11/2026')
+    assert len(r.facts)==1 and len(calls)==2
+    assert calls[1][1]['repair_feedback']
+
+
+def test_file_title_may_use_evidence_period_but_not_an_unrelated_year():
+    r=research.Research('Tổng hợp báo cáo từ file',[],'',{})
+    r.add('file','Kết quả tháng 11 năm 2026. Có nội dung báo cáo.',{'file_id':'upload:source.txt'},True)
+    d=ResearchDraft.model_validate(dict(title='Báo cáo tháng 11/2026',sections=[dict(title='Kết quả',claims=[dict(text='Có nội dung báo cáo.',mode='quote',evidence_ids=['s1'])])]))
+    research.validate_draft(d,r,[])
+    d.title='Báo cáo năm 2027'
+    with pytest.raises(ValueError):research.validate_draft(d,r,[])
+
+
+async def test_composer_quote_id_binds_original_text_without_retyping(file_env,monkeypatch):
+    env,_=file_env
+    r=research.Research('Báo cáo',[],'',{})
+    r.add('file',TEXT,{'file_id':'upload:report.txt'},True)
+    model(monkeypatch,{'ResearchDraft':dict(title='Báo cáo',sections=[dict(title='Kết quả',claims=[dict(mode='quote',quote_unit_id='q1',evidence_ids=['s1'])])])})
+    p=research.ResearchPlan.model_validate(plan())
+    d=await research.compose(r,p,[],None)
+    assert d.sections[0].claims[0].text in TEXT
+    research.validate_draft(d,r,[])
+
+
+async def test_composer_does_not_drop_long_quote_lines(file_env,monkeypatch):
+    env,_=file_env
+    r=research.Research('Báo cáo',[],'',{})
+    text='a'*6001
+    r.add('file',text,{'file_id':'upload:report.txt'},True)
+    seen=[]
+    def draft_from_context(data):
+        seen.extend(data['evidence'][0]['quote_units'])
+        return dict(title='Báo cáo',sections=[dict(title='Kết quả',claims=[dict(mode='quote',quote_unit_id='q3',evidence_ids=['s1'])])])
+    model(monkeypatch,{'ResearchDraft':draft_from_context})
+    await research.compose(r,research.ResearchPlan.model_validate(plan()),[],None)
+    assert ''.join(u['text'] for u in seen)==text
+
+
+def test_confirmed_enum_display_is_config_driven(env,tmp_path,monkeypatch):
+    cfg,*_=env
+    path=tmp_path/'semantic.yaml';path.write_text('display_columns:\n  level:\n    aliases: [education_level]\n    label: Trình độ\n    role: nhom\n    value_labels:\n      "4": Bậc đã xác nhận A\n')
+    monkeypatch.setattr(cfg,'erp_postgres_semantic_file',str(path))
+    data={'columns':[{'name':'education_level'}],'rows':[[4],[99]]}
+    research.apply_display_metadata(data)
+    assert data['columns'][0]['role']=='nhom'
+    assert data['rows']==[['Bậc đã xác nhận A'],['Chưa xác định (mã 99)']]
+
+
+def test_be_confirmed_education_enum_all_codes_and_existing_labels(env,monkeypatch):
+    cfg,*_=env
+    monkeypatch.setattr(cfg,'erp_postgres_semantic_file',str(Path(__file__).parents[1]/'config/erp_semantic.postgres.yaml'))
+    data={'columns':[{'name':'trinh_do_hoc_van'}],
+        'rows':[[i] for i in range(7)]+[[99],[None],['Đại học']]}
+    research.apply_display_metadata(data)
+    assert [row[0] for row in data['rows']]==[
+        'Chưa xác định','Trung học phổ thông','Trung cấp','Cao đẳng','Đại học','Thạc sĩ','Tiến sĩ',
+        'Chưa xác định (mã 99)',None,'Đại học']
+    assert data['columns'][0]['role']=='nhom'
+    research.apply_display_metadata(data)
+    assert data['rows'][4]==['Đại học']
+
+
+def test_document_identifier_title_requires_exact_source():
+    r=research.Research('Theo báo cáo 458/BC-BTL',[],'',{})
+    r.add('file','Báo cáo 458/BC-BTL. Nội dung công tác.',{},True)
+    d=ResearchDraft.model_validate(dict(title='Theo Báo cáo 458/BC-BTL',sections=[dict(title='Kết quả',claims=[dict(text='Nội dung công tác.',mode='quote',evidence_ids=['s1'])])]))
+    research.validate_draft(d,r,[])
+    d.title='Theo Báo cáo 459/BC-BTL'
+    with pytest.raises(ValueError):research.validate_draft(d,r,[])
+
+
+def test_file_tables_and_concise_source_appendix(env):
+    from app.schemas.report_research import EvidenceReview
+    r=research.Research('Tổng hợp',[],'',{})
+    text='Kết quả công tác.\n\n| Cơ quan | Kết quả |\n| --- | --- |\n| A | 17 |\n\nNội dung không được trích.'
+    r.add('file',text,{'file_name':'Bao_cao_'+'a'*32+'.docx'},True)
+    d=ResearchDraft.model_validate(dict(title='Báo cáo',sections=[dict(title='Kết quả',claims=[dict(text='Kết quả công tác.',mode='quote',evidence_ids=['s1'])])]))
+    sections,_,_=research.render_sections(d,r,{},[],EvidenceReview(supported=True,sufficient=True),{'s1'})
+    assert any(s.get('table',{}).get('rows')==[['A','17']] for s in sections if s.get('table'))
+    appendix=next(s for s in sections if s['id']=='sources')['paragraphs'][0]
+    assert 'Nội dung không được trích' not in appendix and '| ---' not in appendix
+    assert 'a'*32 not in appendix and 'Bao_cao.docx' in appendix
+
+
+async def test_quote_units_keep_semicolon_context(file_env,monkeypatch):
+    r=research.Research('Báo cáo',[],'',{})
+    text='Hoàn thành nhiệm vụ; còn nội dung cần tiếp tục.'
+    r.add('file',text,{},True)
+    model(monkeypatch,{'ResearchDraft':dict(title='Báo cáo',sections=[dict(title='Kết quả',claims=[dict(mode='quote',quote_unit_id='q1',evidence_ids=['s1'])])])})
+    d=await research.compose(r,research.ResearchPlan.model_validate(plan()),[])
+    assert d.sections[0].claims[0].text==text
+
+
+def test_reconcile_does_not_merge_distinct_entities_with_equal_counts(env):
+    r=research.Research('Thống kê',[],'',{})
+    r.facts={str(i):dict(label='Số cán bộ',entity=entity,unit='người',period='',value='6') for i,entity in enumerate(['Đơn vị A; Đại học','Đơn vị B; Đại học'])}
+    research.reconcile(r)
+    assert r.facts['0']['equivalence_key']!=r.facts['1']['equivalence_key']
+
+
+def test_bad_sentence_is_removed_without_losing_valid_content(env):
+    r=research.Research('Báo cáo',[],'',{})
+    r.add('file','Kết quả được ghi nhận.',{},True)
+    d=ResearchDraft.model_validate(dict(title='Báo cáo',sections=[dict(title='Kết quả',claims=[dict(text='Kết quả được ghi nhận.',mode='quote',evidence_ids=['s1']),dict(text='Có 999 người',evidence_ids=['s1'])])]))
+    d=research.prune_invalid_claims(d,r,[])
+    assert len(d.sections[0].claims)==1
+    research.validate_draft(d,r,[])
+
+
+def test_source_table_dedup_and_furniture_filter(env):
+    from app.schemas.report_research import EvidenceReview
+    r=research.Research('Tổng hợp',[],'',{})
+    table='| Cơ quan | Số lượng |\n| --- | --- |\n| A | 17 |'
+    furniture='| CƠ QUAN | CỘNG HÒA XÃ HỘI |\n| --- | --- |\n| Số 1 | Độc lập - Tự do |'
+    r.add('file',table+'\n\n'+furniture,{'file_id':'a'},True)
+    r.add('file',table,{'file_id':'a'},True)
+    d=ResearchDraft.model_validate(dict(title='Báo cáo',sections=[dict(title='Kết quả',claims=[dict(text='Nội dung',evidence_ids=['s1'])])]))
+    ss,_,_=research.render_sections(d,r,{},[],EvidenceReview(supported=True,sufficient=True),{'s1'})
+    assert sum(bool(s['table']) for s in ss)==1
+
+
+def test_explicit_completion_comparison_uses_literal_pair_and_decimal(env):
+    from app.schemas.report_research import EvidenceReview
+    r=research.Research('So sánh tỷ lệ hoàn thành',[],'',{})
+    for month,completed,total in [(10,44,49),(11,47,52)]:
+        r.add('file',f'Tháng {month}/2026. Hoàn thành {completed}/{total} nhiệm vụ.',{'file_id':str(month)},True)
+    research.extract_explicit_completion(r);research.reconcile(r)
+    assert len(r.facts)==4
+    d=ResearchDraft.model_validate(dict(title='Báo cáo',sections=[dict(title='Kết quả',fact_ids=list(r.facts))]))
+    ss,_,_=research.render_sections(d,r,{},[],EvidenceReview(supported=True,sufficient=True),{'s1','s2'})
+    comparison=next(s['table'] for s in ss if s['id']=='completion_comparison')
+    assert comparison['rows']==[['tháng 10/2026','44','49','89,8%'],['tháng 11/2026','47','52','90,4%']]
+
+
+def test_completion_period_ignores_future_plan_month(env):
+    r=research.Research('So sánh',[],'',{})
+    r.add('file','Hà Nội, ngày 31 tháng 10 năm 2026\nKết quả tháng 10 và phương hướng tháng 11/2026\nI. KẾT QUẢ THÁNG 10\nHoàn thành 44/49 nhiệm vụ.\nII. PHƯƠNG HƯỚNG\nTiếp tục thực hiện.',{},True)
+    research.extract_explicit_completion(r)
+    assert len(r.facts)==2 and {f['period'] for f in r.facts.values()}=={'tháng 10/2026'}
+
+
+def test_completion_binding_uses_heading_not_prior_month_comparison_in_body(env):
+    r=research.Research('So sánh',[],'',{})
+    r.add('file','Ngày 30 tháng 11 năm 2026\nKết quả tháng 11 và phương hướng tháng 12/2026\nI. KẾT QUẢ THÁNG 11\nTrong tháng 11/2026 kết quả được so với tháng 10.\nHoàn thành 47/52 nhiệm vụ.\nII. PHƯƠNG HƯỚNG',{},True)
+    research.extract_explicit_completion(r)
+    assert len(r.facts)==2 and {f['period'] for f in r.facts.values()}=={'tháng 11/2026'}
+
+
+async def test_semantic_rejected_sentence_is_removed_and_reviewed_again(file_env,monkeypatch):
+    (cfg,_,_,_),_=file_env
+    value=draft()
+    value['sections'][0]['claims'].append(dict(text='Đơn vị có chất lượng vượt trội',mode='summary',evidence_ids=['s1']))
+    calls=model(monkeypatch,{'ResearchPlan':plan(),'Extraction':extraction(),'ResearchDraft':value,
+        'EvidenceReview':[dict(supported=False,sufficient=True,issues=['Nhận xét chưa đủ căn cứ'],rejected_claims=[dict(section_index=0,claim_index=1)]),dict(supported=True,sufficient=True)]})
+    result=await research.run('Báo cáo quân số tháng 11/2026',file_id='upload:report.txt')
+    assert result['output_path'] and 'vượt trội' not in result['final_answer']
+    assert len([1 for name,_ in calls if name=='EvidenceReview'])==2

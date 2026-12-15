@@ -2,7 +2,9 @@
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+import logging
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.erp_sql_catalog import fingerprint
 from app.tools.base import ToolError
@@ -22,10 +24,20 @@ class Meaning(BaseModel):
     references: list[str] = []
 
 
+class DisplayColumn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    aliases: list[str]
+    label: str
+    role: Literal["nhom", "so", "ky"]
+    unit: str = ""
+    value_labels: dict[str, str] = Field(default_factory=dict)
+
+
 class Semantic(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: str
     tables: dict[str, Meaning]
+    display_columns: dict[str, DisplayColumn] = Field(default_factory=dict)
 
 
 def enrich_semantics(snapshot, tables, path):
@@ -61,4 +73,5 @@ def enrich_semantics(snapshot, tables, path):
             info["references"] = [ref for ref in entry.references if ref.lower() in tables]
         return document.version + ":" + fingerprint(document.model_dump())[:16]
     except Exception as exc:
-        raise ToolError(f"Semantic catalog không hợp lệ; cần cập nhật cùng DB: {exc}") from exc
+        logging.getLogger(__name__).exception("Semantic catalog không hợp lệ")
+        raise ToolError("Semantic catalog chưa sẵn sàng; vui lòng báo quản trị kiểm tra cấu hình CSDL") from exc

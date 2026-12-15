@@ -97,3 +97,17 @@ async def test_slide_preflight_rejects_sensitive_request_before_graph_or_model(m
     with pytest.raises(IntegrationError) as exc:
         await graph.run_presentation_workflow.__wrapped__('Liệt kê CCCD của cán bộ',nguon='csdl')
     assert exc.value.code=='PERMISSION_DENIED'
+
+
+@pytest.mark.parametrize('question',[
+    'Tổng hợp nhân sự và trang thiết bị tháng này',
+    'Báo cáo số lượng thiết bị',
+])
+def test_equipment_aliases_rejected_before_sql(question):
+    with pytest.raises(IntegrationError) as exc:guard_request(question,2)
+    assert exc.value.code=='NO_CONTEXT' and exc.value.status==422
+    assert 'trang thiết bị' in exc.value.message
+
+
+def test_explicit_equipment_exclusion_keeps_personnel_available():
+    guard_request('Thống kê cán bộ, không lấy trang thiết bị',2)

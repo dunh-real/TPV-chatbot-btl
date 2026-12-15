@@ -1871,10 +1871,22 @@
     if (data.error) box.appendChild(el('div', { class: 'card' }, '<div style="color:var(--err)">' + esc(data.error) + '</div>'));
 
     if ((data.missing_input || []).length) {
-      box.appendChild(el('div', { class: 'card' }, '<div class="card-head"><h3>Cần bổ sung thông tin</h3></div>' + data.missing_input.map(function (q) { return '<p>' + esc(q) + '</p>'; }).join('')));
+      box.appendChild(el('div', { class: 'card' }, '<div class="card-head"><h3>Báo cáo chưa hoàn tất</h3></div>' +
+        '<p>' + esc(data.final_answer || data.reason || 'Cần bổ sung thông tin.') + '</p>' +
+        data.missing_input.map(function (q) { return '<p>' + esc(q) + '</p>'; }).join('')));
+      if (data.data && (data.data.queries || []).length) box.appendChild(renderAggregateData(data.data));
+      var pendingValidation = validationNode(data.validation);
+      if (pendingValidation) box.appendChild(el('div', { class: 'card' })).appendChild(pendingValidation);
       return;
     }
-    if ((data.warnings || []).length) box.appendChild(el('div', { class: 'card' }, data.warnings.map(function (w) { return '<p>' + esc(w) + '</p>'; }).join('')));
+    if ((data.warnings || []).length) box.appendChild(el('div', { class: 'card' }, data.warnings.map(function (w) {
+      return '<p>' + esc(typeof w === 'string' ? w : (w.message || w.quote || 'Có cảnh báo cần xem lại.')) + '</p>';
+    }).join('')));
+    if (!(data.sections || []).length && data.final_answer) {
+      box.appendChild(el('div', { class: 'card' }, '<p>' + esc(data.final_answer).replace(/\n/g, '<br>') + '</p>'));
+    }
+    if (data.incomplete) box.appendChild(el('div', { class: 'card' },
+      '<strong>Bản nháp chưa hoàn tất</strong><p>' + esc(data.reason || 'Còn nội dung cần bổ sung hoặc kiểm tra.') + '</p>'));
 
     var meta = (data.params && data.params.ky ? '<span class="pill accent">kỳ ' + esc(data.params.ky) + '</span>' : '') +
       validationPill(data.validation) +
@@ -1926,11 +1938,16 @@
       call: async function (signal) {
         var inputs = Object.assign({}, prefs.inputs, collectInputs('aggInputs'));
         var body = { request: request, inputs: inputs };
-        var file = $('#aggFile').files[0];
-        if (file) {
-          if (file.size > 20 * 1024 * 1024) throw new Error('File vượt giới hạn 20 MB');
-          body.file_id = (await API.agentUpload(file, 'upload', false)).file_id;
-          if (signal.aborted) throw new DOMException('Đã hủy', 'AbortError');
+        var files = Array.from($('#aggFile').files || []);
+        if (files.length > 10) throw new Error('Chỉ nhận tối đa 10 tệp đính kèm');
+        if (files.length) {
+          body.nguon = 'tai_lieu';
+          body.file_ids = [];
+          for (var file of files) {
+            if (file.size > 20 * 1024 * 1024) throw new Error('Mỗi file tối đa 20 MB');
+            body.file_ids.push((await API.agentUpload(file, 'upload', false)).file_id);
+            if (signal.aborted) throw new DOMException('Đã hủy', 'AbortError');
+          }
         }
         return API.aggregate(body, signal);
       },

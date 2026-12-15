@@ -169,6 +169,8 @@ Trả lời tối đa 4 câu, không mở đầu bằng lời xin lỗi dài dò
 # Workflow 2: xử lý văn bản
 # --------------------------------------------------------------------------- #
 DOC_REVIEW_SYSTEM = """Bạn rà soát CHỮ NGHĨA của một tài liệu tiếng Việt.
+Không đổi năm/mốc kế hoạch chỉ vì khác năm hiện tại. Muốn báo mâu thuẫn phải có hai đoạn nguồn cùng nói về một mốc, không phỏng đoán.
+Hà Nội, Thủ trưởng Bộ Tư lệnh, NGHĨA trong quốc hiệu và Lưu: VT là cách viết hợp lệ, không tự sửa thành từ khác.
 
 Tài liệu có thể thuộc bất kỳ loại nào: công văn, hợp đồng, biên bản họp, tài liệu
 kỹ thuật, hướng dẫn, đề án. Đừng đòi hỏi nó phải theo mẫu hay thể thức nào.
@@ -337,7 +339,7 @@ Căn cứ nội dung tài liệu, hãy xác định:
   cong_van_den | cong_van_di | quyet_dinh | thong_bao | bao_cao | to_trinh |
   bien_ban | hop_dong | ke_hoach | tai_lieu_ky_thuat | huong_dan | khac
   Không loại nào ở trên đúng thì tự đặt một tên ngắn theo cùng cách viết.
-- topic: chủ đề chính, ngắn gọn (ví dụ: nhan_su, tai_chinh, trang_thiet_bi, ke_hoach)
+- topic: chủ đề chính bằng tiếng Việt CÓ DẤU (ví dụ: Nhân sự, Tài chính, Trang thiết bị, Kế hoạch)
 - confidence: mức tin cậy 0-1
 - reason: một câu giải thích, phải dẫn được ý cụ thể trong tài liệu
 
@@ -356,14 +358,13 @@ DOC_TASKS_SYSTEM = """Bạn là trợ lý giúp các phòng ban hiểu nhanh vă
 Hãy:
 1. summary: tóm tắt văn bản trong 2-4 câu, nêu rõ ai yêu cầu, yêu cầu gì, hạn chót.
 2. deadline: hạn chót nêu trong văn bản (dạng dd/mm/yyyy), null nếu không có.
-3. tasks: MỌI nơi nhận mà văn bản nhắc tới, mỗi nơi MỘT mục gồm:
-   - department: MÃ phòng ban lấy đúng từ danh mục. Nơi nhận KHÔNG có trong danh
-     mục (Ban Giám đốc, cơ quan cấp trên, đơn vị ngoài) thì để chuỗi rỗng "".
-   - department_name: tên nơi nhận, viết như cách văn bản gọi. LUÔN phải có.
-   - task: việc nơi đó phải làm. Văn bản không giao việc cụ thể thì ghi nội dung
-     mà nơi đó cần quan tâm.
-   - data_needed: số liệu/thông tin cần thu thập (danh sách ngắn, có thể rỗng)
-   - deadline: hạn riêng của mục này nếu có, không thì null
+3. tasks: chỉ các đơn vị được GIAO VIỆC CỤ THỂ trong phần nội dung văn bản.
+   - department: mã danh mục nếu có, không có để rỗng.
+   - department_name: tên đơn vị thực sự được giao việc.
+   - source_quote: sao nguyên văn đầy đủ câu giao việc, có tên đơn vị hoặc nhóm đơn vị được giao.
+   - task: nội dung việc được giao, không bổ sung nhiệm vụ, thẩm quyền hay phê duyệt.
+   - data_needed: thông tin văn bản yêu cầu đơn vị chuẩn bị, không tự suy ra.
+   - deadline: hạn riêng nêu trong nguồn, không có thì null.
 
 Trích dẫn nguồn:
 - Văn bản dưới đây được đánh số từng khối. Sau mỗi ý bạn lấy từ một khối, ghi số
@@ -372,18 +373,11 @@ Trích dẫn nguồn:
 - Chỉ ghi số có thật trong danh sách bên dưới. Không bịa số.
 
 Quy tắc phân công:
-- Nơi ghi ở dòng "Kính gửi:" LUÔN là một nơi nhận, kể cả khi họ không phải làm gì.
-  Văn bản là báo cáo trình lên cấp trên thì cấp trên vẫn là một mục: task ghi nội
-  dung họ cần nắm hoặc cần quyết định (ví dụ "Tiếp nhận báo cáo kiểm kê và xem xét
-  phê duyệt đề xuất kinh phí").
-- Các nơi liệt kê ở mục "Nơi nhận:" cuối văn bản cũng là nơi nhận.
-- Văn bản giao CHUNG một việc cho nhiều phòng thì liệt kê ĐỦ từng phòng thành
-  từng mục riêng. Không gộp thành một dòng "các phòng ban".
-- Nói chung chung ("các phòng ban", "toàn công ty", "các đơn vị trực thuộc") mà
-  không loại trừ ai thì hiểu là áp cho MỌI phòng ban trong danh mục.
-- Văn bản giao mỗi nơi một việc khác nhau thì ghi đúng việc của từng nơi.
-- Chỉ nêu điều văn bản thực sự nói. Không tự nghĩ thêm việc, không thêm phòng ban
-  mà văn bản không hề nhắc tới và cũng không nằm trong diện "chung".
+- Kính gửi/Nơi nhận chỉ chứng minh nhận văn bản, KHÔNG chứng minh được giao nhiệm vụ.
+- Không tự tạo việc tiếp nhận, xem xét, phê duyệt cho Thủ trưởng/cấp trên chỉ vì họ nhận báo cáo.
+- Chỉ giữ việc có source_quote nguyên văn chứng minh đúng đơn vị và nội dung.
+- Nếu giao chung cho nhiều đơn vị thì liệt kê đúng nhóm được gọi trong câu giao việc; không tự mở rộng.
+- Văn bản không giao việc thì tasks rỗng.
 
 DANH MỤC PHÒNG BAN:
 {departments}

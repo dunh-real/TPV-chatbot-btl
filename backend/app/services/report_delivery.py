@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, nullcontext, suppress
 from contextvars import ContextVar
 import hashlib
 import inspect
+import logging
 import json
 import os
 from pathlib import Path
@@ -72,6 +73,7 @@ def schema_parameters(kind,parameters):
             'Summarize':SummaryRequest,'Review':ReviewParameters,'TaskExtract':ReviewParameters}.get(kind)
     if schema is None:raise HTTPException(422,'Không hỗ trợ tạo loại tác vụ này')
     result=schema.model_validate(parameters).model_dump()
+    if not result.get('file_ids'):result.pop('file_ids',None)
     for key in ('user_id','tenant_id','roles'):result.pop(key,None)
     context=be_request.get()
     if 'doc_ids' in result and context:
@@ -81,6 +83,12 @@ def schema_parameters(kind,parameters):
 
 def pin_file(parameters):
     """Keep an immutable, private source copy in upload root across API restarts."""
+    if parameters.get('file_ids'):
+        ids=list(dict.fromkeys([*([parameters['file_id']] if parameters.get('file_id') else []),*parameters['file_ids']]))
+        if len(ids)>10:raise HTTPException(422,'Chỉ nhận tối đa 10 tệp đính kèm')
+        pinned=[pin_file({'file_id':value}) for value in ids]
+        return {**parameters,'file_id':'','file_ids':[p['_source_path'] for p in pinned],
+                '_source_files':[{k:p[k] for k in ('_source_path','_source_checksum','_source_file_id')} for p in pinned]}
     file_id=parameters.get('file_id') or parameters.get('file_path')
     if not file_id:return parameters
     from app.services import storage
@@ -179,11 +187,12 @@ def sources(result,context,params):
             for item in value:walk(item)
     walk(result)
     if params.get('_source_file_id'):add({'file_id':params['_source_file_id']})
+    for item in params.get('_source_files',[]):add({'file_id':item['_source_file_id']})
     return found
 
 
 def clean(value):
-    hidden={'output_path','file_path','_source_path','_source_checksum','_source_file_id','storage_bucket',
+    hidden={'output_path','file_path','_source_path','_source_checksum','_source_file_id','_source_files','storage_bucket',
             'storage_object_key','source_url','output_file_url','lease_token','_uc37','token','access_token','secret_key','password'}
     if isinstance(value,dict):return {k:clean(v) for k,v in value.items() if k.lower() not in hidden}
     if isinstance(value,list):return [clean(v) for v in value]
@@ -263,9 +272,12 @@ async def perform(row,function,args,kwargs):
             if row['kind'] in {'Aggregate','Draft','Slide','File'} and not result.get('output_path'):
                 raise ValueError('Workflow did not produce an artifact')
             state.progress(row,85,'checking_result')
+            id_map={item['_source_path']:item['_source_file_id'] for item in params.get('_source_files',[])}
+            if params.get('_source_path'):id_map[params['_source_path']]=params['_source_file_id']
             def restore_ids(value):
-                if isinstance(value,dict):return {k:(params['_source_file_id'] if k=='file_id' and v==params.get('_source_path') else restore_ids(v)) for k,v in value.items()}
+                if isinstance(value,dict):return {k:restore_ids(v) for k,v in value.items()}
                 if isinstance(value,list):return [restore_ids(v) for v in value]
+                if isinstance(value,str):return id_map.get(value,value)
                 return value
             result=restore_ids(result)
             refs=sources(result,context,params)
@@ -284,6 +296,7 @@ async def perform(row,function,args,kwargs):
         if isinstance(exc, IntegrationError):
             state.fail(row, exc.code, validation=exc.details if exc.code == 'VALIDATION_FAILED' else None)
             raise
+        logging.getLogger(__name__).error('Delivery failed task_id=%s request_id=%s exception_type=%s',row['id'],context.request_id,type(exc).__name__)
         if not isinstance(exc,LeaseLost):state.fail(row,'INTERRUPTED' if isinstance(exc,asyncio.CancelledError) else 'EXECUTION_FAILED')
         if isinstance(exc,(asyncio.CancelledError,LeaseLost)):raise
         raise HTTPException(500,{'code':'EXECUTION_FAILED','task_id':row['id'],'request_id':context.request_id}) from None
@@ -317,6 +330,7 @@ async def inline(function,kind,args,kwargs):
     if parameters.get('_source_path'):
         key='file_path' if 'file_path' in bound.arguments else 'file_id'
         bound.arguments[key]=parameters['_source_path']
+    if parameters.get('_source_files'):bound.arguments['file_ids']=parameters['file_ids']
     return await perform(row,function,bound.args,bound.kwargs)
 
 
@@ -356,6 +370,14 @@ async def _execute(row):
         params=json.loads(row['parameters'])
         check_access_snapshot(params,access)
         params.pop('_access_fingerprint',None)
+        source_files=params.pop('_source_files',[])
+        if source_files:
+            from app.services.storage import resolve
+            for item in source_files:
+                path=resolve(item['_source_path'],kinds=('upload',)).path
+                if await anyio.to_thread.run_sync(lambda:checksum(path))!=item['_source_checksum']:
+                    raise ValueError('File nguồn không toàn vẹn')
+            params['file_ids']=[item['_source_path'] for item in source_files]
         source=params.pop('_source_path',None);digest=params.pop('_source_checksum',None);params.pop('_source_file_id',None)
         if source:
             from app.services.storage import resolve

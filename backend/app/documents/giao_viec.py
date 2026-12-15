@@ -21,6 +21,7 @@ thể nhét vào văn bản trình ký.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -91,8 +92,8 @@ def bang_phan_cong(tasks: list[dict[str, Any]]) -> RenderedTable:
         rows.append([
             str(stt),
             str(task.get("department_name") or task.get("department") or TRONG),
-            str(task.get("task") or "").strip() or TRONG,
-            ", ".join(str(x) for x in (task.get("data_needed") or [])) or "-",
+            re.sub(r"\[\d+\]", "", str(task.get("task") or "")).strip() or TRONG,
+            ", ".join(re.sub(r"\[\d+\]", "", str(x)).strip() for x in (task.get("data_needed") or [])) or "-",
             str(task.get("deadline") or "") or "-",
         ])
     return RenderedTable(columns=list(COT_BANG), rows=rows)
@@ -185,7 +186,8 @@ def _quyet_dinh(document, meta: MetaGiaoViec, tasks: list[dict[str, Any]]) -> No
     para = _khung(document, meta, meta.so_ky_hieu.strip() or "...../QĐ-" + TRONG)
     para("")
     para("QUYẾT ĐỊNH", bold=True, size=TITLE_SIZE_PT, align=WD_ALIGN_PARAGRAPH.CENTER)
-    para(f"Về việc giao nhiệm vụ {_hoac_trong(meta.trich_yeu)}",
+    subject=re.sub(r"(?i)^(?:về việc\s+)?giao nhiệm vụ\s*", "", meta.trich_yeu.strip())
+    para(f"Về việc giao nhiệm vụ {_hoac_trong(subject)}",
          bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
     para("")
     para(_hoac_trong(meta.chuc_vu_ky).upper(), bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)

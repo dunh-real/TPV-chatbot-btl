@@ -314,3 +314,12 @@ async def test_agent_timeout_resets_context(config,draft,monkeypatch):
     with use_principal(Principal(94,'407',access=access)),pytest.raises(TimeoutError):
         await agent_test.run('qa',AgentTest(config=draft,request='test'))
     assert not runtime.test_mode.get() and runtime.agent_config.get() is None
+
+
+def test_postgres_missing_grants_is_configuration_error_not_user_acl():
+    from sqlalchemy.exc import ProgrammingError
+    from app.services.integration_errors import classify
+    class MissingGrant(Exception):sqlstate='42501'
+    error=classify(ProgrammingError('SELECT sensitive_table',{},MissingGrant('permission denied')))
+    assert error.status==424 and error.code=='CONFIG_INVALID'
+    assert 'SELECT' in error.message and 'sensitive_table' not in error.message

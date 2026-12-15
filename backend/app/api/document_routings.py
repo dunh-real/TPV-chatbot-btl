@@ -94,7 +94,10 @@ async def source(request, task_id):
 
 async def run(request, text, source_url, task_id, source_name=""):
     departments, categories = await db.catalogs()
-    mapped = await service.suggest(text, departments, categories)
+    from app.core.config import get_settings
+    types=await db.document_types() if get_settings().knowledge_sync_enabled else None
+    departments=service.processing_units(departments)
+    mapped = await service.suggest(text, departments, categories,document_types=types)
     result = service.response(mapped, document_id=request.document_id, task_id=task_id,
                               departments=departments, categories=categories)
     from app.core.config import get_settings

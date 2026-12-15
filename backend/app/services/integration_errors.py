@@ -28,6 +28,10 @@ def classify(exc):
                                 "Mô hình quá tải" if status in (429, 503) else "Mô hình trả lỗi", 503 if status in (429, 503) else 502)
     if isinstance(exc, httpx.TransportError):
         return IntegrationError("MODEL_UNREACHABLE", "Không kết nối được mô hình", 502)
+    # Missing PostgreSQL grants are dependency configuration, not end-user ACL.
+    original=getattr(exc,'orig',None)
+    if getattr(original,'sqlstate',None)=='42501':
+        return IntegrationError('CONFIG_INVALID','Tài khoản kết nối CSDL AI chưa được cấp đủ quyền đọc các bảng nghiệp vụ; cần quản trị DB bổ sung quyền SELECT.',424)
     if isinstance(exc, PermissionError) or type(exc).__name__ == "ThieuQuyen":
         return IntegrationError("PARTITION_DENIED", "Không có quyền thực hiện hoặc truy cập dữ liệu", 403)
     if type(exc).__name__ == "LLMError":

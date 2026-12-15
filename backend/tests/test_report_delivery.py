@@ -408,3 +408,47 @@ async def test_summary_validation_keeps_422_in_be_mode(env,monkeypatch):
     with pytest.raises(IntegrationError) as exc:await run_summary_workflow(str(source.path),source.name)
     assert exc.value.status==422 and exc.value.code=='VALIDATION_FAILED'
     assert 'sensitive' not in exc.value.message
+
+
+async def test_multiple_sources_are_pinned_and_restored_without_internal_paths(env):
+    cfg,context,who,client=env
+    from app.services.storage import save_upload
+    first=save_upload(b'First report','first.txt');second=save_upload(b'Second report','second.txt')
+    from app.schemas.reports import AggregateRequest
+    parsed=AggregateRequest(request='Compare',file_ids=[first.file_id,second.file_id])
+    assert len(parsed.file_ids)==2
+    @ai_outputs.tracked_workflow('Aggregate')
+    async def report(request,file_ids=None,file_id='',**kwargs):
+        assert len(file_ids)==2 and all(Path(p).exists() for p in file_ids)
+        output=Path(cfg.output_dir)/'combined__t2.docx';output.write_bytes(b'test')
+        return dict(output_path=str(output),refs=[{'file_id':p,'text':'Source'} for p in file_ids])
+    result=await report('Compare',file_ids=parsed.file_ids)
+    assert {ref['file_id'] for ref in result['refs']}=={first.file_id,second.file_id}
+    assert '_source_files' not in result
+    with DeliveryState().connect() as db:
+        params=json.loads(db.execute('SELECT parameters FROM jobs ORDER BY id DESC LIMIT 1').fetchone()[0])
+    assert len(params['_source_files'])==2
+
+
+async def test_multiple_sources_reject_other_users_upload(env):
+    from dataclasses import replace
+    from app.services.storage import save_upload,StorageError
+    cfg,context,who,client=env
+    first=save_upload(b'A','first.txt')
+    other=replace(who,user_id=12)
+    with use_principal(Principal(2,'12','be',other)):
+        second=save_upload(b'B','private.txt')
+    with pytest.raises(StorageError):delivery.pin_file({'file_ids':[first.file_id,second.file_id]})
+
+
+async def test_multiple_source_worker_checks_every_checksum(env,monkeypatch):
+    from app.services.storage import save_upload
+    cfg,context,who,client=env
+    first=save_upload(b'A','first.txt');second=save_upload(b'B','second.txt')
+    submitted=await delivery.submit('Aggregate',{'request':'Compare','nguon':'tai_lieu','file_ids':[first.file_id,second.file_id]})
+    state=DeliveryState();row=state.claim(submitted['task_id'])
+    params=json.loads(row['parameters'])
+    Path(params['_source_files'][1]['_source_path']).write_bytes(b'tampered')
+    from app.services import task_queue
+    monkeypatch.setattr(task_queue,'runner',lambda *a:AsyncMock())
+    with pytest.raises(ValueError,match='toàn vẹn'):await delivery._execute(row)

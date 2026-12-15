@@ -47,6 +47,22 @@ async def catalogs():
     return result
 
 
+async def document_types():
+    """Read the exact active document-type codes of the authenticated tenant."""
+    tenant=current_principal().tenant_id
+    if type(tenant) is not int:raise HTTPException(400,'Cần tenant cụ thể')
+    async with get_erp_engine().connect() as conn:
+        table=await reflected(conn,'AI_Categories')
+        terms=[table.c.TenantId==tenant,table.c.IsDeleted==False,table.c.CategoryType=='DocumentType']
+        if 'IsActive' in table.c:terms.append(table.c.IsActive==True)
+        rows=(await conn.execute(select(table).where(*terms))).mappings()
+        items=[dict(code=(r['Code'] or '').strip(),name=r['Name']) for r in rows]
+    codes=[item['code'].casefold() for item in items]
+    if not codes or any(not code for code in codes) or len(codes)!=len(set(codes)):
+        raise HTTPException(409,'Danh mục loại văn bản rỗng hoặc trùng mã; cần BE chuẩn hóa')
+    return items
+
+
 async def erp_task(repo, task_id):
     table = repo.table("Tasks")
     rows = await repo.rows("Tasks", table.c.Id == task_id, table.c.UserId == repo.user_id)

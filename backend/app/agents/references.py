@@ -22,7 +22,7 @@ import json
 import re
 from typing import Any, TypedDict
 
-MARKER_RE = re.compile(r"\[(\d{1,2})\]")
+MARKER_RE = re.compile(r"\[(\d{1,3})\]")
 
 SNIPPET_LIMIT = 400
 

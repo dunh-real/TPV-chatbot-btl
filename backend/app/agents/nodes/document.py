@@ -132,6 +132,27 @@ async def rule_check_node(state: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # 2b. Chính tả tất định - từ điển cặp sai/đúng, dấu cách, dấu câu, lặp từ
 # --------------------------------------------------------------------------- #
+def administrative_findings(blocks):
+    """Visible blanks and conventional administrative strings; no inferred values."""
+    findings=[]
+    administrative=any('cộng hòa xã hội' in b.text.casefold() for b in blocks)
+    for block in blocks:
+        checks=[(r'\bHà nội\b','Hà Nội','Tên địa danh cần viết hoa đúng.'),
+                (r'\bthủ trưởng [Bb]ộ [Tt]ư lệnh\b','Thủ trưởng Bộ Tư lệnh','Viết hoa chức danh gắn với tên cơ quan.'),
+                (r'\bLưu\s+VT\b','Lưu: VT','Thiếu dấu hai chấm ở mục lưu văn thư.')]
+        for pattern,replacement,message in checks:
+            for m in re.finditer(pattern,block.text):
+                findings.append(dict(block_id=block.id,type='wording',start=m.start(),end=m.end(),quote=m[0],suggest=replacement,message=message,severity='warning',source='rule'))
+        for m in re.finditer(r'(?<=\d)[ \t]+(?=%)',block.text):
+            findings.append(dict(block_id=block.id,type='spacing',start=m.start(),end=m.end(),quote=m[0],suggest='',message='Thống nhất cách viết tỷ lệ, bỏ khoảng trắng trước dấu phần trăm.',severity='warning',source='rule'))
+        if administrative:
+            for pattern,message in [(r'(?im)\bSố\s*:\s*(?:[.…_ ]+)?(?=/|$)','Chưa điền số văn bản.'),
+                (r'(?i)ngày\s*[.…_]*\s*tháng\s*[.…_]*\s*năm(?:\s*[.…_]*)?(?!\s*\d)','Chưa điền đầy đủ ngày, tháng, năm ban hành.')]:
+                for m in re.finditer(pattern,block.text):
+                    findings.append(dict(block_id=block.id,type='missing',start=m.start(),end=m.end(),quote=m[0],suggest='',message=message,severity='warning',source='rule'))
+    return findings
+
+
 async def chinh_ta_node(state: dict[str, Any]) -> dict[str, Any]:
     """Chạy trước LLM và chiếm hẳn phần chính tả.
 
@@ -146,7 +167,7 @@ async def chinh_ta_node(state: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - mất phần chính tả còn hơn mất cả bản soát
         logger.warning("Soát chính tả thất bại: %s", exc)
         return {"typo_findings": []}
-    return {"typo_findings": [f.as_dict() for f in findings]}
+    return {"typo_findings": [f.as_dict() for f in findings]+administrative_findings(state["outline"].blocks)}
 
 
 # --------------------------------------------------------------------------- #
@@ -190,6 +211,16 @@ def _tim_span(quote: str, text: str) -> tuple[int, int] | None:
     return (match.start(), match.end()) if match else None
 
 
+def _correct_calendar_year(text):
+    stems=('Giáp','Ất','Bính','Đinh','Mậu','Kỷ','Canh','Tân','Nhâm','Quý')
+    branches=('Tý','Sửu','Dần','Mão','Thìn','Tỵ','Ngọ','Mùi','Thân','Dậu','Tuất','Hợi')
+    pattern=r'(?i)(?:năm\s+)?('+ '|'.join(stems)+r')\s+('+ '|'.join(branches)+r')\s*[(,/-]?\s*(?:năm\s+)?(\d{4})\)?'
+    match=re.fullmatch(pattern,text.strip(' .'))
+    if not match:return False
+    year=int(match[3])
+    return match[1].casefold()==stems[(year+6)%10].casefold() and match[2].casefold()==branches[(year+8)%12].casefold()
+
+
 def verify_findings(raw_findings: list[dict[str, Any]], blocks) -> list[dict[str, Any]]:
     """Giữ lại phát hiện trích dẫn được nguyên văn; phần còn lại là bịa.
 
@@ -198,10 +229,13 @@ def verify_findings(raw_findings: list[dict[str, Any]], blocks) -> list[dict[str
     """
     by_id = {block.id: block.text for block in blocks}
     verified: list[dict[str, Any]] = []
+    protected={"nghĩa","hà nội","thủ trưởng bộ tư lệnh","lưu vt","lưu: vt"}
 
     for finding in raw_findings:
         quote = str(finding.get("quote", "")).strip()
         if not quote:
+            continue
+        if _correct_calendar_year(quote):
             continue
         if len(quote) > MAX_QUOTE_CHARS:
             logger.debug("Bỏ phát hiện trích quá dài (%d ký tự): %r…", len(quote), quote[:60])
@@ -209,6 +243,11 @@ def verify_findings(raw_findings: list[dict[str, Any]], blocks) -> list[dict[str
         # Không nói được sai ở đâu mà cũng không đưa được cách sửa thì phát hiện đó
         # rỗng - hay gặp trên rác của khâu đọc file ("1516 11" ở chân trang).
         suggest = str(finding.get("suggest", "")).strip()
+        public_text=' '.join(str(finding.get(key) or '') for key in ('message','suggest'))
+        # Internal deliberation or a retracted suspicion is not a finding.
+        if re.search(r"(?i)<(?:think|analysis)>|wait[,.: ]|the prompt|I (?:will|should|need to|must)|let me|明确|思考|không (?:có |phải là )?(?:lỗi|sai)|không cần (?:sửa|chỉnh)|đã đúng|thực ra.{0,30}đúng",public_text):
+            continue
+
         if not str(finding.get("message", "")).strip() and not suggest:
             continue
         # Trích không có lấy một từ nào - chỉ số trang, số hiệu rời, dấu chấm điền
@@ -223,6 +262,18 @@ def verify_findings(raw_findings: list[dict[str, Any]], blocks) -> list[dict[str
         if suggest and _normalize(suggest) == _normalize(quote):
             logger.debug("Bỏ phát hiện chỉ đổi khoảng trắng: %r", quote[:40])
             continue
+
+        if suggest:
+            # Never turn a correct fixed administrative phrase into a typo.
+            if _normalize(quote) in protected:continue
+            old_numbers=re.findall(r'\d+(?:[.,/]\d+)*',quote)
+            new_numbers=re.findall(r'\d+(?:[.,/]\d+)*',suggest)
+            if old_numbers!=new_numbers or (old_numbers and (("%" in quote)!=("%" in suggest))):
+                # A model cannot infer the intended year/value. Require an explicit
+                # contradictory quotation elsewhere, not its free-form explanation.
+                conflict=str(finding.get('conflict_quote') or '')
+                if not conflict or not any(conflict in b.text for b in blocks):continue
+                if not new_numbers or not all(n in conflict for n in new_numbers):continue
 
         block_id = str(finding.get("block_id", "")).strip()
         target = block_id if block_id in by_id and _normalize(quote) in _normalize(by_id[block_id]) else None
@@ -442,7 +493,7 @@ async def classify_node(state: dict[str, Any]) -> dict[str, Any]:
     return {
         "classification": {
             "document_type": str(data.get("document_type") or "khac"),
-            "topic": str(data.get("topic") or ""),
+            "topic": {"ke_hoach":"Kế hoạch","nhan_su":"Nhân sự","tai_chinh":"Tài chính","trang_thiet_bi":"Trang thiết bị","huan_luyen":"Huấn luyện","khac":"Khác"}.get(str(data.get("topic") or ""),str(data.get("topic") or "")),
             "confidence": float(data.get("confidence") or 0.0),
             "reason": str(data.get("reason") or ""),
         }
@@ -474,69 +525,8 @@ async def tasks_node(state: dict[str, Any]) -> dict[str, Any]:
     if state.get("error") or "structure" not in state:
         return {}
 
-    catalog = state.get("departments") or []
-    structure = state["structure"]
-    content, refs = _numbered_blocks(structure)
-    try:
-        data = await get_llm().chat_json(
-            [
-                {"role": "system", "content": DOC_TASKS_SYSTEM.format(
-                    departments=format_departments(catalog) if catalog else "(không có)")},
-                {"role": "user", "content": DOC_TASKS_USER.format(content=content)},
-            ],
-            temperature=0.2, max_tokens=1600, thinking=False,
-        )
-    except (LLMError, Exception) as exc:  # noqa: BLE001
-        logger.warning("Tóm tắt/phân rã nhiệm vụ thất bại: %s", exc)
-        return {"summary": "", "tasks": []}
-
-    by_code = {item["ma_phong_ban"]: item["ten_phong_ban"] for item in catalog}
-
-    # Nơi nhận ngoài danh mục (Ban Giám đốc, cơ quan cấp trên) KHÔNG bị vứt: văn
-    # bản có giao việc cho họ thì người đọc cần thấy. Chỉ đánh dấu là ngoài danh
-    # mục để bên gọi biết không có email/mã để chuyển tự động.
-    tasks: list[dict[str, Any]] = []
-    for raw in data.get("tasks") or []:
-        code = str(raw.get("department") or "").strip()
-        ten = str(raw.get("department_name") or "").strip()
-        in_catalog = code in by_code
-        if code and not in_catalog:
-            logger.info("Nơi nhận ngoài danh mục: %r (%s)", code, ten or "không rõ tên")
-            code = ""
-        # Thứ tự ưu tiên tên: danh mục -> tên model đưa -> chính cái mã. Chỉ bỏ
-        # khi không còn gì để gọi tên nơi nhận - mất một nơi nhận tệ hơn xấu chữ.
-        name = by_code.get(code, "") or ten or str(raw.get("department") or "").strip()
-        if not name:
-            logger.debug("Bỏ mục không xác định được nơi nhận: %r", raw)
-            continue
-        tasks.append({
-            "department": code,
-            "department_name": name,
-            "in_catalog": in_catalog,
-            "task": str(raw.get("task") or "").strip(),
-            "data_needed": [str(x) for x in (raw.get("data_needed") or [])],
-            "deadline": str(raw.get("deadline") or "") or None,
-        })
-
-    # Tóm tắt và mọi nhiệm vụ dùng CHUNG một dãy số: [2] ở phần tóm tắt và [2] ở
-    # một nhiệm vụ phía dưới trỏ cùng một khối, nên đọc liền mạch không rối.
-    summary = str(data.get("summary") or "").strip()
-    viet_lai, da_dung = references.renumber(
-        [summary] + [t["task"] for t in tasks], refs)
-    summary, task_texts = viet_lai[0], viet_lai[1:]
-    for task, text in zip(tasks, task_texts, strict=True):
-        task["task"] = text
-        ids = {int(n) for n in references.MARKER_RE.findall(text)}
-        task["refs"] = [r for r in da_dung if r["id"] in ids]
-
-    return {
-        "summary": summary,
-        "summary_refs": [r for r in da_dung
-                         if r["id"] in {int(n) for n in references.MARKER_RE.findall(summary)}],
-        "all_refs": da_dung,
-        "deadline": str(data.get("deadline") or "") or None,
-        "tasks": tasks,
-    }
+    from app.services.document_assignments import extract
+    return await extract(state['structure'],state.get('departments') or [],llm=get_llm())
 
 
 # --------------------------------------------------------------------------- #
@@ -721,6 +711,8 @@ async def assemble_node(state: dict[str, Any]) -> dict[str, Any]:
             "all_refs": state.get("all_refs", []),
             "deadline": state.get("deadline"),
             "tasks": state.get("tasks", []),
+            "task_extraction_complete": state.get("task_extraction_complete",False),
+            "task_warnings": state.get("task_warnings",[]),
             # Mẫu văn bản giao việc nên chọn sẵn. Chỉ là giá trị mặc định - người
             # dùng đổi được, và đổi rồi thì không ai phải giải thích vì sao.
             "giao_viec_goi_y": goi_y_mau(

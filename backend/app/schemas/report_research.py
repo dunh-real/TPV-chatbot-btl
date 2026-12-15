@@ -1,6 +1,6 @@
 """Bounded source planning, extractive facts and grounded report composition."""
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class StrictModel(BaseModel):
@@ -49,7 +49,16 @@ class Calculation(StrictModel):
 
 
 class Claim(StrictModel):
-    text: str = Field(min_length=1,max_length=2500)
+    text: str = Field(default='',max_length=2500)
+    quote_unit_id: str = Field(default='',max_length=100)
+
+    @model_validator(mode='after')
+    def content_required(self):
+        if not self.text.strip() and not self.quote_unit_id:
+            raise ValueError('Nhận định cần nội dung hoặc mã đoạn trích')
+        if self.quote_unit_id and self.mode != 'quote':
+            raise ValueError('Mã đoạn trích chỉ dành cho trích nguyên văn')
+        return self
     evidence_ids: list[str] = Field(min_length=1,max_length=10)
     mode: Literal['quote','summary'] = 'summary'
 
@@ -67,7 +76,13 @@ class ResearchDraft(StrictModel):
     calculations: list[Calculation] = Field(default_factory=list,max_length=15)
 
 
+class RejectedClaim(StrictModel):
+    section_index: int = Field(ge=0)
+    claim_index: int = Field(ge=0)
+
+
 class EvidenceReview(StrictModel):
+    rejected_claims: list[RejectedClaim] = Field(default_factory=list,max_length=30)
     supported: bool
     sufficient: bool
     issues: list[str] = Field(default_factory=list,max_length=15)

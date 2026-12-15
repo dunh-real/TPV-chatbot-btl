@@ -84,3 +84,20 @@ def test_unauthorized_table_semantics_are_never_loaded(context):
     write()
     catalog = AuthorizedCatalog(snapshot, policy, path)
     assert "Thông tin không được đọc" not in str(catalog.tables)
+
+
+def test_production_catalog_accepts_display_columns():
+    from pathlib import Path
+    from app.services.erp_semantic import Semantic
+    path = Path(__file__).resolve().parents[1] / 'config/erp_semantic.postgres.yaml'
+    model = Semantic.model_validate(yaml.safe_load(path.read_text()))
+    assert model.display_columns['education'].value_labels['4'] == 'Đại học'
+
+
+def test_invalid_catalog_hides_parser_details(context):
+    snapshot, policy, _, path, _ = context
+    path.write_text('display_columns: [invalid]')
+    with pytest.raises(ToolError) as error:
+        AuthorizedCatalog(snapshot, policy, path)
+    assert 'validation error' not in str(error.value)
+    assert 'Extra inputs' not in str(error.value)

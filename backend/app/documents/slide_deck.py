@@ -109,7 +109,8 @@ def _dau(delta: float) -> str:
 
 
 def _nhan(text: Any) -> str:
-    return unicodedata.normalize("NFC", " ".join(str(text or "").split()))
+    value=unicodedata.normalize("NFC", " ".join(str(text or "").split()))
+    return re.sub(r"(?i)\b(?:tenant|đơn vị thuê bao)\s*[:#]?\s*\d+\b","đơn vị hiện tại",value)
 
 
 _ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?$")
@@ -479,6 +480,22 @@ def _query_dataset(key: str, result: dict[str, Any], group_cols: list[int],
     facts: list[str] = []
     cards: list[tuple[str, str]] = []
     nhom = group.lower()
+    # A SQL row is a combination of dimensions, not necessarily one agency.
+    if len(ghep)>1:
+        nhom='tổ hợp nhóm'
+        for index in ghep:
+            dimension=_nhan(cols[index].get('label') or cols[index].get('name'))
+            distinct={gia_tri_chu(row[index]) for row in rows if row[index] is not None}
+            facts.append(f"{dimension}: {len(distinct)} nhóm phân biệt.")
+            cards.append((f"Số nhóm {dimension.lower()}",str(len(distinct))))
+            if cong:
+                rollup={}
+                for row in rows:
+                    name=gia_tri_chu(row[index]) if row[index] is not None else 'Chưa xác định'
+                    rollup[name]=rollup.get(name,0)+(_so_hoc(row[main]) or 0)
+                if len(rollup)<=4:
+                    facts.extend(f"{dimension} — {name}: {_chu_so(value)}{don_vi}." for name,value in rollup.items())
+                    cards.append((f"Tổng theo {dimension.lower()}",'; '.join(f"{name}: {_chu_so(value)}{don_vi}" for name,value in rollup.items())+'.'))
     if total is not None:
         # Cột đã là tổng ("Tổng", "Tổng số thiết bị"): không ghép thành "Tổng tổng".
         ten_tong = label if label.lower().startswith("tổng") else f"Tổng {label.lower()}"

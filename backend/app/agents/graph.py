@@ -259,7 +259,7 @@ async def run_analysis_workflow(file_path: str, file_name: str = "", noi_gui: st
     state.update(await tasks_node(state))
     if not state.get("error") and not state.get("summary") and not state.get("tasks"):
         state["error"] = "Không phân tích được nội dung tài liệu; vui lòng chạy lại"
-    return {key: state.get(key) for key in ("summary", "summary_refs", "tasks", "all_refs", "error")}
+    return {key: state.get(key) for key in ("summary", "summary_refs", "tasks", "all_refs", "error", "task_extraction_complete", "task_warnings")}
 
 
 # --------------------------------------------------------------------------- #
@@ -477,11 +477,12 @@ async def run_aggregate_workflow(
     doc_ids: list[str] | None = None,
     file_id: str = "",
     nguon: str = 'auto',
+    file_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     from app.core.config import get_settings
     if get_settings().knowledge_sync_enabled:
         from app.services.report_research import run
-        return await run(request,inputs,doc_ids,file_id,history,nguon=nguon)
+        return await run(request,inputs,doc_ids,file_id,history,nguon=nguon,file_ids=file_ids)
     from app.core.runtime import be_request
     context = be_request.get()
     allowed = list(context.doc_ids) if context else list(doc_ids or [])

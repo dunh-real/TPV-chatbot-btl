@@ -213,11 +213,12 @@ class LLMClient:
         max_tokens: int | None = None,
         timeout: float | None = None,
         thinking: bool | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> Any:
         """Ép model trả JSON; tự bóc khối ```json nếu model vẫn bọc markdown."""
         raw = await self.chat(
             messages, model=model, temperature=temperature, max_tokens=max_tokens,
-            timeout=timeout, extra={"response_format": {"type": "json_object"}},
+            timeout=timeout, extra={"response_format": ({"type": "json_schema", "json_schema": {"name": "verified_response", "schema": response_schema, "strict": True}} if response_schema is not None else {"type": "json_object"})},
             thinking=thinking,
         )
         return parse_json_response(raw)
@@ -532,3 +533,16 @@ def get_llm() -> LLMClient:
     if _llm is None:
         _llm = LLMClient()
     return _llm
+
+
+async def stable_json(client,messages,**kwargs):
+    # Model configuration may set a creative temperature for prose; extraction
+    # and evidence verification use greedy decoding without changing that setting.
+    from app.core.runtime import agent_config
+    active=agent_config.get();token=None
+    if active:
+        stable=active.model_copy(update={'parameters':active.parameters.model_copy(update={'temperature':0})})
+        token=agent_config.set(stable)
+    try:return await client.chat_json(messages,**kwargs)
+    finally:
+        if token is not None:agent_config.reset(token)

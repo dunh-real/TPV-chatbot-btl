@@ -272,7 +272,7 @@ def _run_connected(question, *, principal, client, connection, store, prepared=N
         warnings=warnings + (["Không có dòng phù hợp; không tự diễn giải thành số 0."] if result["row_count"] == 0 else []))
 
 
-async def query_erp(question: str) -> QueryResult:
+async def query_erp(question: str, *, allow_empty: bool = False) -> QueryResult:
     if not isinstance(question, str) or not question.strip() or len(question) > 12000:
         raise ToolError("Câu hỏi ERP phải có nội dung và không vượt quá 12.000 ký tự")
     from app.agents.progress import emit
@@ -281,7 +281,7 @@ async def query_erp(question: str) -> QueryResult:
     from app.services.integration_errors import IntegrationError
     try:
         result = await anyio.to_thread.run_sync(lambda: run_discovery(question.strip(), principal=principal))
-        if result.row_count == 0:
+        if result.row_count == 0 and not allow_empty:
             raise NoMatchingData('Không có dữ liệu phù hợp')
         return result
     except NoAuthorizedData as exc:

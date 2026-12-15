@@ -1,5 +1,5 @@
 # PostgreSQL: allowlist BE ngày 09/12/2026; quyền thực thi do policy quyết định.
-version: "6-be-human-resource-20261209"
+version: "7-be-education-enum-20261214"
 tables:
   public.Dms_Employee:
     meaning: Danh sách cán bộ hiện tại. Một dòng là một nhân viên; dùng Id để đếm cán bộ. Hồ sơ hiện hành liên kết bằng Hrm_EmployeeProfile.EmployeeId, không nối bằng tên hoặc mã.
@@ -33,6 +33,7 @@ tables:
     columns:
       EmployeeId: Khóa liên kết Dms_Employee.Id; hồ sơ hiện hành duy nhất trong tenant khi chưa xóa.
       EmploymentStatusId: FK đến Hrm_EmployeeStatus.Id.
+      EducationLevel: "Enum BE đã xác nhận: 0 chưa xác định, 1 THPT, 2 trung cấp, 3 cao đẳng, 4 đại học, 5 thạc sĩ, 6 tiến sĩ. Không coi mã enum là số lượng hoặc chỉ tiêu cộng/tính chênh lệch."
       HireDate: Ngày vào làm ghi nhận trong hồ sơ; không suy từ ngày tạo bản ghi.
       ResignationDate: Ngày nghỉ; quy tắc tính tại ngày chốt cần được xác nhận.
       WorkDepartmentId: Phòng ban trên hồ sơ hiện tại, không phải snapshot lịch sử.
@@ -46,3 +47,28 @@ tables:
     meaning: Danh mục trạng thái nhân sự. Dùng Code/Name thực tế, không tự gán ý nghĩa cho Id số.
     columns:
       IsActive: Trạng thái hoạt động của dòng danh mục, không chứng minh nhân viên đang làm việc.
+
+# Labels and code translations confirmed by BE; empty value_labels means do not guess.
+display_columns:
+  department:
+    aliases: [ten_phong_ban, work_department_name, department_name]
+    label: Phòng ban
+    role: nhom
+  education:
+    aliases: [EducationLevel, education_level, trinh_do_hoc_van, trinh_do]
+    label: Trình độ học vấn
+    role: nhom
+    # EducationLevel enum do BE xác nhận; StringValue là khóa localization.
+    value_labels:
+      "0": Chưa xác định
+      "1": Trung học phổ thông
+      "2": Trung cấp
+      "3": Cao đẳng
+      "4": Đại học
+      "5": Thạc sĩ
+      "6": Tiến sĩ
+  employee_count:
+    aliases: [so_luong_can_bo, so_can_bo, employee_count, total_employees]
+    label: Số lượng cán bộ
+    unit: người
+    role: so

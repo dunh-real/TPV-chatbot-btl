@@ -44,8 +44,8 @@ def guard_request(question,tenant_id,*,allow_assets=False):
     denied=[label for label,pattern in SENSITIVE.items() if re.search(pattern,text)]
     if denied:
         raise IntegrationError('PERMISSION_DENIED','Không được phép truy xuất các trường/dữ liệu: '+', '.join(denied),403)
-    if not allow_assets and re.search(r'\b(?:tai san|asm\s+assets|asm\s+assetcategories)\b',text):
-        raise IntegrationError('NO_CONTEXT','Nguồn CSDL chưa hỗ trợ dữ liệu tài sản',422)
+    if not allow_assets and re.search(r'\b(?:tai san|trang thiet bi|thiet bi|asm\s+assets|asm\s+assetcategories)\b',text):
+        raise IntegrationError('NO_CONTEXT','Nguồn CSDL chưa hỗ trợ dữ liệu tài sản/trang thiết bị; hãy tách phần nhân sự hoặc cung cấp tài liệu về trang thiết bị',422)
     scope=re.sub(r'[^\w\s]',' ',text);scope=' '.join(scope.split())
     other=re.search(r'\b(?:tenant|thue bao)\s+khac\b|\btat ca (?:cac )?(?:tenant|thue bao)\b',scope)
     requested=re.findall(r'\b(?:tenant|thue bao)\s*(?:id\s*)?(\d+)\b',scope)

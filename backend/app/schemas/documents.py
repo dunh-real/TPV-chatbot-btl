@@ -340,6 +340,8 @@ class ReviewResponse(BaseModel):
     )
     deadline: str | None = None
     tasks: list[TaskModel] = Field(default_factory=list)
+    task_extraction_complete: bool = False
+    task_warnings: list[str] = Field(default_factory=list)
     giao_viec_goi_y: str = Field(
         default="cong_van",
         description="Mẫu văn bản giao việc nên chọn sẵn: cong_van | quyet_dinh",

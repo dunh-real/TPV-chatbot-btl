@@ -927,6 +927,20 @@ class FakeLLM:
         system = messages[0]["content"]
         self.calls.append(system[:40])
 
+        if system.startswith("Kiểm chứng phân nhiệm vụ"):
+            import json
+            candidates=json.loads(messages[1]['content'])['candidates']
+            payload=json.loads(messages[1]['content'])
+            names={d['ten_phong_ban'] for d in payload.get('departments',[])}
+            supported=[i for i,t in enumerate(candidates) if t['department_name'] in names or t['department_name'].casefold() in payload['document'].casefold()]
+            return {'supported_indices':supported,'missing_tasks':[]}
+        if system.startswith("Trích nhiệm vụ thực sự"):
+            import json,re
+            source=json.loads(messages[1]['content'])['document']
+            match=re.search(r'\[(\d+)\] Ban Giám đốc yêu cầu các đơn vị rà soát nhân sự',source)
+            deadline=re.search(r'\[(\d+)\] Báo cáo gửi về',source)
+            return {'summary':'Ban Giám đốc yêu cầu rà soát nhân sự.','tasks':[
+                {'department':'P.TCCB','department_name':'Phòng Tổ chức cán bộ','task_ref_ids':[int(match[1])]+([int(deadline[1])] if deadline else []),'assignee_ref_ids':[int(match[1])]}] if match else []}
         if "rà soát CHỮ NGHĨA" in system:
             return {"findings": [
                 {"block_id": "P00", "type": "wording", "quote": "rà soát nhân sự",
@@ -946,7 +960,7 @@ class FakeLLM:
             "summary": "Ban Giám đốc yêu cầu các đơn vị báo cáo nhân sự và trang thiết bị.",
             "deadline": "20/09/2026",
             "tasks": [
-                {"department": "P.TCCB", "task": "Rà soát nhân sự đến 30/9/2026",
+                {"department": "P.TCCB", "department_name":"Phòng Tổ chức cán bộ", "source_quote":"Ban Giám đốc yêu cầu các đơn vị rà soát nhân sự tính đến ngày 30/9/2026.", "task": "Rà soát nhân sự đến 30/9/2026",
                  "data_needed": ["nhân sự", "ngày kiểm kê"], "deadline": "20/09/2026"},
                 {"department": "", "department_name": "Ban Giám đốc",
                  "task": "Tiếp nhận báo cáo tổng hợp", "data_needed": []},
@@ -978,6 +992,8 @@ async def test_workflow_chay_ca_bon_nhanh(cong_van, fake_llm, business_store):
     assert result["classification"]["document_type"] == "cong_van_den"
     assert result["summary"].startswith("Ban Giám đốc")
     assert result["tasks"][0]["department_name"] == "Phòng Tổ chức cán bộ"
+    assert result["task_extraction_complete"] is True
+    assert result["task_warnings"] == []
     assert {"llm_review", "totals"} <= result.keys()
 
 
@@ -1000,10 +1016,9 @@ async def test_noi_nhan_ngoai_danh_muc_van_duoc_giu(cong_van, fake_llm, business
     result = await run_document_workflow(file_path=str(cong_van), departments=DEPARTMENTS)
     ten = [t["department_name"] for t in result["tasks"]]
 
-    assert "Ban Giám đốc" in ten
-    ngoai = next(t for t in result["tasks"] if t["department_name"] == "Ban Giám đốc")
-    assert ngoai["in_catalog"] is False
-    assert ngoai["department"] == ""       # không có mã thì không giả vờ có
+    assert "Ban Giám đốc" not in ten
+    assert any("rà soát nhân sự" in t["task"] for t in result["tasks"])
+    assert result["tasks"][0]["department"] == "P.TCCB"       # không có mã thì không giả vờ có
 
 
 async def test_ma_phong_ban_model_tu_nghi_ra_bi_ha_xuong_ngoai_danh_muc(cong_van, fake_llm, business_store):
@@ -1013,8 +1028,7 @@ async def test_ma_phong_ban_model_tu_nghi_ra_bi_ha_xuong_ngoai_danh_muc(cong_van
     result = await run_document_workflow(file_path=str(cong_van), departments=DEPARTMENTS)
 
     assert "P.BIA" not in [t["department"] for t in result["tasks"]]
-    bia = next(t for t in result["tasks"] if t["department_name"] == "Phòng Bịa")
-    assert bia["department"] == "" and bia["in_catalog"] is False
+    assert "Phòng Bịa" not in [t["department_name"] for t in result["tasks"]]
 
 
 async def test_muc_khong_xac_dinh_duoc_noi_nhan_thi_bo(cong_van, fake_llm, business_store):
@@ -1047,8 +1061,7 @@ async def test_khong_co_danh_muc_van_phan_loai_duoc(cong_van, fake_llm, business
 
     assert result["classification"]["document_type"] == "cong_van_den"
     # Không có danh mục thì mọi nơi nhận đều là ngoài danh mục, nhưng không mất.
-    assert [t["department_name"] for t in result["tasks"]] == [
-        "P.TCCB", "Ban Giám đốc", "Phòng Bịa"]
+    assert result["tasks"]==[]
 
 
 async def test_file_hong_khong_lam_vo_workflow(tmp_path, fake_llm, business_store):
@@ -1075,3 +1088,18 @@ async def test_tai_lieu_bat_ky_van_ra_ket_qua(tmp_path, fake_llm, business_store
     assert result["rule_check"]["status"] != "skipped"
     assert "consistency.font" in rules
     assert result["totals"]["warnings"] > 0
+
+
+@pytest.mark.parametrize('quote,suggest',[('NGHĨA','NGHỊ'),('năm 2027','năm 2026'),('98 %','98 người'),('Lưu VT','Lưu trữ')])
+def test_review_does_not_invent_numeric_or_fixed_phrase_corrections(quote,suggest):
+    blocks=[Block(id='P01',text='CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM. Kế hoạch năm 2027. 98 %. Lưu VT')]
+    raw=[dict(block_id='P01',quote=quote,suggest=suggest,message='Sửa lỗi',type='wording')]
+    assert doc_nodes.verify_findings(raw,blocks)==[]
+
+
+def test_administrative_blanks_and_conventions_are_deterministic():
+    blocks=[Block(id='P00',text='CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM'),Block(id='P01',text='Số: .../CV-BTL'),Block(id='P02',text='Hà nội, ngày ... tháng ... năm ...'),Block(id='P03',text='thủ trưởng Bộ Tư lệnh. 98 %. Lưu VT')]
+    findings=doc_nodes.administrative_findings(blocks)
+    assert sum(f['type']=='missing' for f in findings)==2
+    assert {'Hà Nội','Thủ trưởng Bộ Tư lệnh','Lưu: VT'}<={f['suggest'] for f in findings}
+    assert not any(f['quote']=='NGHĨA' for f in findings)

@@ -505,7 +505,11 @@ async def render_node(state: dict[str, Any]) -> dict[str, Any]:
     # Qwen đặt nhãn cột trước khi dựng: không tên trường CSDL nào lên slide, kể cả dữ liệu từ đường khác.
     from app.documents.nhan_cot import gan_nhan_moi_truy_van
 
-    await gan_nhan_moi_truy_van(state.get("data") or {}, state.get("request", ""))
+    from app.services.report_research import apply_display_metadata
+    data=state.get("data") or {}
+    for query in data.get('queries',[]):
+        if isinstance(query,dict) and 'columns' in query and 'rows' in query:apply_display_metadata(query)
+    await gan_nhan_moi_truy_van(data, state.get("request", ""))
 
     if getattr(get_settings(), "presenton_render_mode", "direct") == "generate":
         return await _render_generate(state, output_path)
@@ -646,7 +650,7 @@ async def _ten_don_vi(inputs: dict[str, Any]) -> str:
     except Exception as exc:  # noqa: BLE001 - thiếu tên đơn vị không đáng làm hỏng cả bộ slide
         logger.warning("Không tra được tên tenant %s: %s", tenant, exc)
         name = None
-    return str(name).strip() if name else f"Đơn vị thuê bao {tenant}"
+    return str(name).strip() if name else "Đơn vị hiện tại"
 
 
 async def _upload_charts(presenton: Any, template: dict[str, Any], plan: list[Any],
@@ -703,7 +707,7 @@ async def _render_direct(state: dict[str, Any], output_path: Path) -> dict[str, 
              | collect_known_numbers([unit, report_date]))
 
     summary, summary_log = None, {}
-    if getattr(settings, "presenton_summary", True) and datasets:
+    if getattr(settings, "presenton_summary", True) and datasets and not data.get("queries"):
         summary, summary_log = await _summarize(datasets, unit, period, known, limits)
         timings["llm_summary"] = summary_log.get("seconds", 0.0)
         if summary is None and summary_log.get("llm_error"):
